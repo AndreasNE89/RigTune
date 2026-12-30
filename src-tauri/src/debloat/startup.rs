@@ -107,27 +107,33 @@ pub fn toggle_startup_item(item_id: &str, enable: bool, dry_run: bool) -> Action
     use winreg::{RegKey, RegValue};
 
     let Some((hive_name, name)) = item_id.split_once("::") else {
+        let msg = format!("Invalid startup item identifier: {item_id}");
         return ActionResult {
             success: false,
             dry_run,
-            message: format!("Invalid startup item identifier: {item_id}"),
+            message: msg.clone(),
             details: vec![],
+            errors: vec![msg],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     };
 
     let requires_admin = hive_name == "HKLM";
     if requires_admin && !dry_run && !is_process_elevated() {
+        let msg = "Changing machine-wide (HKLM) startup entries requires Administrator privileges.".to_string();
         return ActionResult {
             success: false,
             dry_run,
-            message: "Changing machine-wide (HKLM) startup entries requires Administrator privileges.".into(),
+            message: msg.clone(),
             details: vec![],
+            errors: vec![msg],
             backup_id: None,
             requires_reboot: false,
             requires_admin: true,
+            previous_hz: None,
         };
     }
 
@@ -145,9 +151,11 @@ pub fn toggle_startup_item(item_id: &str, enable: bool, dry_run: bool) -> Action
             dry_run: true,
             message: msg,
             details: vec![format!("StartupApproved\\Run\\{name} -> {}", if enable { "02 00..." } else { "03 00..." })],
+            errors: vec![],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
@@ -159,14 +167,17 @@ pub fn toggle_startup_item(item_id: &str, enable: bool, dry_run: bool) -> Action
     let (key, _) = match root.create_subkey(approved_path) {
         Ok(k) => k,
         Err(e) => {
+            let msg = format!("Failed to open StartupApproved registry key: {e}");
             return ActionResult {
                 success: false,
                 dry_run: false,
-                message: format!("Failed to open StartupApproved registry key: {e}"),
+                message: msg.clone(),
                 details: vec![],
+                errors: vec![msg],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin,
+                previous_hz: None,
             };
         }
     };
@@ -192,32 +203,42 @@ pub fn toggle_startup_item(item_id: &str, enable: bool, dry_run: bool) -> Action
                 dry_run: false,
                 message: msg,
                 details: vec![format!("Updated {hive_name}\\{approved_path}\\{name}")],
+                errors: vec![],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
-        Err(e) => ActionResult {
-            success: false,
-            dry_run: false,
-            message: format!("Failed updating startup state for '{name}': {e}"),
-            details: vec![],
-            backup_id: None,
-            requires_reboot: false,
-            requires_admin,
-        },
+        Err(e) => {
+            let msg = format!("Failed updating startup state for '{name}': {e}");
+            ActionResult {
+                success: false,
+                dry_run: false,
+                message: msg.clone(),
+                details: vec![],
+                errors: vec![msg],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin,
+                previous_hz: None,
+            }
+        }
     }
 }
 
 #[cfg(not(windows))]
 pub fn toggle_startup_item(item_id: &str, _enable: bool, dry_run: bool) -> ActionResult {
+    let msg = format!("Startup management unavailable on non-Windows host ({item_id}).");
     ActionResult {
         success: false,
         dry_run,
-        message: format!("Startup management unavailable on non-Windows host ({item_id})."),
+        message: msg.clone(),
         details: vec![],
+        errors: vec![msg],
         backup_id: None,
         requires_reboot: false,
         requires_admin: false,
+        previous_hz: None,
     }
 }

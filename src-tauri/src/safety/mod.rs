@@ -179,18 +179,82 @@ pub fn capture_registry_entry(hive: &str, subkey: &str, value_name: &str) -> Reg
     }
 }
 
+/// Validate that a snapshot identifier is a safe single-segment filename token
+/// (`[A-Za-z0-9_-]`, 1..=64 chars) to prevent path traversal via IPC.
+pub fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
+    if snapshot_id.is_empty() || snapshot_id.len() > 64 {
+        return Err("Invalid backup snapshot identifier length.".to_string());
+    }
+    if !snapshot_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid backup snapshot identifier characters.".to_string());
+    }
+    Ok(())
+}
+
+/// Validate standard Windows GUID format `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+pub fn validate_windows_guid(guid: &str) -> Result<(), String> {
+    let parts: Vec<&str> = guid.split('-').collect();
+    let expected_lens = [8, 4, 4, 4, 12];
+    if parts.len() != 5 {
+        return Err(format!("Invalid Windows GUID format: '{guid}'."));
+    }
+    for (part, expected) in parts.iter().zip(expected_lens.iter()) {
+        if part.len() != *expected || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("Invalid Windows GUID format: '{guid}'."));
+        }
+    }
+    Ok(())
+}
+
 /// Restore a previously saved JSON backup snapshot (registry entries + power plan).
 pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
-    let path = backups_dir().join(format!("{snapshot_id}.json"));
+    if let Err(err) = validate_snapshot_id(snapshot_id) {
+        return ActionResult {
+            success: false,
+            dry_run,
+            message: err.clone(),
+            details: vec![],
+            errors: vec![err],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+            previous_hz: None,
+        };
+    }
+
+    let base_dir = backups_dir();
+    let path = base_dir.join(format!("{snapshot_id}.json"));
+    if let (Ok(canon_base), Ok(canon_path)) = (fs::canonicalize(&base_dir), fs::canonicalize(&path)) {
+        if !canon_path.starts_with(&canon_base) {
+            let err = "Blocked path traversal outside backups directory.".to_string();
+            return ActionResult {
+                success: false,
+                dry_run,
+                message: err.clone(),
+                details: vec![],
+                errors: vec![err],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin: false,
+                previous_hz: None,
+            };
+        }
+    }
+
     let Ok(content) = fs::read_to_string(&path) else {
         return ActionResult {
             success: false,
             dry_run,
             message: format!("Backup snapshot '{snapshot_id}' not found."),
             details: vec![],
+            errors: vec![format!("Missing snapshot file: {snapshot_id}.json")],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     };
 
@@ -200,9 +264,11 @@ pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
             dry_run,
             message: "Failed to parse backup snapshot JSON.".to_string(),
             details: vec![],
+            errors: vec!["Backup JSON is malformed.".to_string()],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     };
 
@@ -213,9 +279,11 @@ pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
             dry_run,
             message: "This backup includes HKLM system registry keys. Relaunch RigTune as Administrator to roll it back.".to_string(),
             details: vec![],
+            errors: vec!["Administrator privileges required for HKLM rollback.".to_string()],
             backup_id: Some(snap.id),
             requires_reboot: false,
             requires_admin: true,
+            previous_hz: None,
         };
     }
 
@@ -251,7 +319,9 @@ pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
     }
 
     if let Some(guid) = &snap.previous_power_plan_guid {
-        if dry_run {
+        if let Err(e) = validate_windows_guid(guid) {
+            errors.push(e);
+        } else if dry_run {
             details.push(format!("[Dry Run] Restore power scheme GUID {guid}"));
         } else {
             match run_command_silent("powercfg", &["/setactive", guid]) {
@@ -269,8 +339,11 @@ pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
             format!("Successfully rolled back '{}' ({} settings restored).", snap.label, details.len())
         }
     } else {
-        details.extend(errors);
-        format!("Rollback of '{}' completed with errors.", snap.label)
+        format!(
+            "Rollback of '{}' completed with {} error(s).",
+            snap.label,
+            errors.len()
+        )
     };
 
     append_audit_log("rollback_snapshot", &snap.id, dry_run, success, &message);
@@ -280,9 +353,11 @@ pub fn rollback_snapshot(snapshot_id: &str, dry_run: bool) -> ActionResult {
         dry_run,
         message,
         details,
+        errors,
         backup_id: Some(snap.id),
         requires_reboot: needs_admin,
         requires_admin: false,
+        previous_hz: None,
     }
 }
 
@@ -357,9 +432,11 @@ pub fn create_windows_restore_point(description: &str, dry_run: bool) -> ActionR
             dry_run: true,
             message: msg,
             details: vec![format!("Checkpoint-Computer -Description '{}' -RestorePointType MODIFY_SETTINGS", safe_desc)],
+            errors: vec![],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
@@ -368,10 +445,12 @@ pub fn create_windows_restore_point(description: &str, dry_run: bool) -> ActionR
             success: false,
             dry_run: false,
             message: "Creating a Windows System Restore Point requires Administrator privileges.".to_string(),
-            details: vec!["Click 'Relaunch as Admin' in the sidebar to create a System Restore Point.".to_string()],
+            details: vec![],
+            errors: vec!["Click 'Relaunch as Admin' in the sidebar to create a System Restore Point.".to_string()],
             backup_id: None,
             requires_reboot: false,
             requires_admin: true,
+            previous_hz: None,
         };
     }
 
@@ -388,9 +467,11 @@ pub fn create_windows_restore_point(description: &str, dry_run: bool) -> ActionR
                 dry_run: false,
                 message: msg,
                 details: vec!["Restore point registered with Windows System Protection.".to_string()],
+                errors: vec![],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
         Err(e) => {
@@ -399,13 +480,15 @@ pub fn create_windows_restore_point(description: &str, dry_run: bool) -> ActionR
             ActionResult {
                 success: false,
                 dry_run: false,
-                message: msg,
+                message: msg.clone(),
                 details: vec![
                     "Note: Windows limits creating more than one Restore Point every 24 hours by default, and System Protection must be enabled on C:.".to_string(),
                 ],
+                errors: vec![msg],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
     }
@@ -486,6 +569,25 @@ pub fn format_markdown_report(report: &SystemScanReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_path_traversal_snapshot_ids() {
+        assert!(validate_snapshot_id("snap-20261230-140552").is_ok());
+        assert!(validate_snapshot_id("../secret").is_err());
+        assert!(validate_snapshot_id("..\\secret").is_err());
+        assert!(validate_snapshot_id("foo/bar").is_err());
+        assert!(validate_snapshot_id("").is_err());
+        let res = rollback_snapshot("../evil", true);
+        assert!(!res.success);
+        assert!(!res.errors.is_empty());
+    }
+
+    #[test]
+    fn validates_windows_guid_format() {
+        assert!(validate_windows_guid("381b4222-f694-41f0-9685-ff5bb260df2e").is_ok());
+        assert!(validate_windows_guid("381b4222-f694-41f0-9685-ff5bb260df2e /delete").is_err());
+        assert!(validate_windows_guid("not-a-guid").is_err());
+    }
 
     #[test]
     fn serializes_and_deserializes_backup_snapshot() {

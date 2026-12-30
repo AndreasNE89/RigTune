@@ -400,9 +400,11 @@ pub fn remove_appx_packages(package_full_names: &[String], dry_run: bool) -> Act
             dry_run,
             message: "No packages selected for removal.".into(),
             details: vec![],
+            errors: vec!["Select at least one package first.".into()],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
@@ -440,8 +442,7 @@ pub fn remove_appx_packages(package_full_names: &[String], dry_run: bool) -> Act
             format!("Removed {} pre-installed app(s). You can reinstall any app from Microsoft Store anytime.", details.len())
         }
     } else {
-        details.extend(errors);
-        "Completed package removal with some errors.".into()
+        format!("Package removal completed with {} error(s).", errors.len())
     };
 
     append_audit_log("remove_appx", &package_full_names.join(","), dry_run, success, &message);
@@ -451,9 +452,11 @@ pub fn remove_appx_packages(package_full_names: &[String], dry_run: bool) -> Act
         dry_run,
         message,
         details,
+        errors,
         backup_id: None,
         requires_reboot: false,
         requires_admin: false,
+        previous_hz: None,
     }
 }
 

@@ -5,7 +5,8 @@ pub mod safety;
 pub mod shell;
 
 use crate::models::{
-    ActionResult, AuditLogEntry, BackupSnapshot, DriverUpdateCheckResult, SystemScanReport,
+    ActionResult, AuditLogEntry, BackupSnapshot, DriverUpdateCheckResult, LiveTelemetrySnapshot,
+    SystemScanReport,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,6 +15,18 @@ async fn scan_system() -> Result<SystemScanReport, String> {
     tauri::async_runtime::spawn_blocking(hardware::run_full_system_scan)
         .await
         .map_err(|e| format!("Scan task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn poll_live_telemetry(
+    base_clock_mhz: u32,
+    logical_processors: usize,
+) -> Result<LiveTelemetrySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        hardware::poll_live_telemetry(base_clock_mhz, logical_processors)
+    })
+    .await
+    .map_err(|e| format!("Live telemetry poll failed: {e}"))
 }
 
 #[tauri::command]
@@ -59,37 +72,76 @@ async fn clean_caches(location_ids: Vec<String>, dry_run: bool) -> Result<Action
 }
 
 #[tauri::command]
-async fn set_display_refresh(device_name: String, target_hz: u32, dry_run: bool) -> Result<ActionResult, String> {
+async fn set_display_refresh(
+    device_name: String,
+    target_hz: u32,
+    persist: Option<bool>,
+    dry_run: bool,
+) -> Result<ActionResult, String> {
+    let should_persist = persist.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        match hardware::display::apply_display_refresh_rate(&device_name, target_hz, dry_run) {
-            Ok(msg) => {
-                safety::append_audit_log("set_display_refresh", &format!("{device_name}@{target_hz}Hz"), dry_run, true, &msg);
+        match hardware::display::apply_display_refresh_rate(
+            &device_name,
+            target_hz,
+            should_persist,
+            dry_run,
+        ) {
+            Ok((msg, prev_hz)) => {
+                safety::append_audit_log(
+                    if should_persist {
+                        "persist_display_refresh"
+                    } else {
+                        "test_display_refresh"
+                    },
+                    &format!("{device_name}@{target_hz}Hz"),
+                    dry_run,
+                    true,
+                    &msg,
+                );
                 ActionResult {
                     success: true,
                     dry_run,
                     message: msg,
                     details: vec![],
+                    errors: vec![],
                     backup_id: None,
                     requires_reboot: false,
                     requires_admin: false,
+                    previous_hz: Some(prev_hz),
                 }
             }
             Err(err) => {
-                safety::append_audit_log("set_display_refresh", &format!("{device_name}@{target_hz}Hz"), dry_run, false, &err);
+                safety::append_audit_log(
+                    "set_display_refresh",
+                    &format!("{device_name}@{target_hz}Hz"),
+                    dry_run,
+                    false,
+                    &err,
+                );
                 ActionResult {
                     success: false,
                     dry_run,
-                    message: err,
+                    message: err.clone(),
                     details: vec![],
+                    errors: vec![err],
                     backup_id: None,
                     requires_reboot: false,
                     requires_admin: false,
+                    previous_hz: None,
                 }
             }
         }
     })
     .await
     .map_err(|e| format!("Display update failed: {e}"))
+}
+
+#[tauri::command]
+fn open_backup_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let path = safety::backups_dir().to_string_lossy().to_string();
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| format!("Failed to open backups folder: {e}"))
 }
 
 #[tauri::command]
@@ -246,6 +298,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_system,
+            poll_live_telemetry,
             check_driver_updates,
             apply_tweaks,
             apply_preset,
@@ -262,6 +315,7 @@ pub fn run() {
             create_restore_point,
             export_report_markdown,
             open_external_url,
+            open_backup_folder,
             request_elevation,
         ])
         .run(tauri::generate_context!())

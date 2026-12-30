@@ -8,23 +8,25 @@ pub mod storage;
 
 use crate::debloat;
 use crate::hardware::cpu::{
-    analyze_cpu, is_on_battery_power, query_power_scheme_and_throttle, read_game_mode_enabled,
-    sample_live_cpu_clocks, RawCpu,
+    analyze_cpu, compute_boost_clocks_from_perf, is_on_battery_power, poll_live_cpu_boost_clocks,
+    query_power_scheme_and_throttle, read_game_mode_enabled, sample_live_cpu_clocks, RawCpu,
+    RawCpuPerfCounter,
 };
 use crate::hardware::display::enumerate_displays;
 use crate::hardware::drivers::{
     analyze_drivers, analyze_motherboard, RawBaseBoard, RawBios, RawProblemDevice, RawSignedDriver,
 };
 use crate::hardware::gpu::{
-    analyze_gpus, enumerate_dxgi_adapters, query_nvidia_smi, read_hags_enabled, PcieLinkInfo,
-    RawVideoController,
+    analyze_gpus, enumerate_dxgi_adapters, query_nvidia_smi, query_parent_pcie_link_native,
+    query_pcie_link_native, read_hags_enabled, PcieLinkInfo, RawVideoController,
 };
 use crate::hardware::memory::{analyze_memory, RawDimm};
 use crate::hardware::scoring::{build_recommendations, compute_scores};
 use crate::hardware::storage::{
-    analyze_storage, query_trim_status, RawLogicalDisk, RawPhysicalDisk,
+    analyze_storage, query_trim_status, RawDiskDrivePnp, RawLogicalDisk, RawPhysicalDisk,
 };
-use crate::models::SystemScanReport;
+use crate::models::{LiveGpuSample, LiveTelemetrySnapshot, SystemScanReport};
+use crate::safety;
 use crate::shell::{is_process_elevated, run_powershell};
 use chrono::Utc;
 use serde::Deserialize;
@@ -44,6 +46,8 @@ struct OsMeta {
 struct BatchedHardwareJson {
     os: Option<OsMeta>,
     cpu: Option<RawCpu>,
+    #[serde(default)]
+    cpu_perf: Vec<RawCpuPerfCounter>,
     base_board: Option<RawBaseBoard>,
     bios: Option<RawBios>,
     #[serde(default)]
@@ -51,9 +55,9 @@ struct BatchedHardwareJson {
     #[serde(default)]
     gpus: Vec<RawVideoController>,
     #[serde(default)]
-    pcie: Vec<PcieLinkInfo>,
-    #[serde(default)]
     physical_disks: Vec<RawPhysicalDisk>,
+    #[serde(default)]
+    disk_drives: Vec<RawDiskDrivePnp>,
     #[serde(default)]
     logical_disks: Vec<RawLogicalDisk>,
     #[serde(default)]
@@ -63,13 +67,19 @@ struct BatchedHardwareJson {
     vcache_service_running: Option<bool>,
 }
 
-/// Run a single batched CIM + PnP hardware inventory script via hidden PowerShell.
-/// Batched execution avoids spawning 10+ separate PowerShell processes, completing in ~1-2s.
+/// Run a single batched CIM hardware inventory script via hidden PowerShell (`-EncodedCommand`).
 fn collect_batched_cim_inventory() -> Result<BatchedHardwareJson, String> {
     let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Version, BuildNumber, OSArchitecture
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed
+$cpuPerf = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | ForEach-Object {
+    [PSCustomObject]@{
+        Name = $_.Name
+        PercentProcessorPerformance = [uint64]$_.PercentProcessorPerformance
+        ProcessorFrequency = [uint32]$_.ProcessorFrequency
+    }
+})
 $board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1 Manufacturer, Product
 $biosRaw = Get-CimInstance Win32_BIOS | Select-Object -First 1 Manufacturer, SMBIOSBIOSVersion, ReleaseDate
 $bios = if ($biosRaw) {
@@ -89,6 +99,7 @@ $mem = @(Get-CimInstance Win32_PhysicalMemory | ForEach-Object {
         ConfiguredClockSpeed = $_.ConfiguredClockSpeed
         SMBIOSMemoryType = $_.SMBIOSMemoryType
         DeviceLocator = $_.DeviceLocator
+        BankLabel = $_.BankLabel
     }
 })
 
@@ -102,8 +113,6 @@ $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {
     }
 })
 
-$pcie = @()
-
 $physDisks = @(Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk | ForEach-Object {
     [PSCustomObject]@{
         FriendlyName = $_.FriendlyName
@@ -112,6 +121,13 @@ $physDisks = @(Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassN
         HealthStatus = [uint16]$_.HealthStatus
         FirmwareVersion = $_.FirmwareVersion
         Size = [uint64]$_.Size
+    }
+})
+
+$diskDrives = @(Get-CimInstance Win32_DiskDrive | ForEach-Object {
+    [PSCustomObject]@{
+        Model = $_.Model
+        PNPDeviceID = $_.PNPDeviceID
     }
 })
 
@@ -150,12 +166,13 @@ $vcacheRunning = if ($vcacheSvc) { $vcacheSvc.Status -eq 'Running' } else { $nul
 $result = [PSCustomObject]@{
     os = if ($os) { @{ caption = $os.Caption; version = $os.Version; buildNumber = $os.BuildNumber; osArchitecture = $os.OSArchitecture } } else { $null }
     cpu = $cpu
+    cpuPerf = $cpuPerf
     baseBoard = $board
     bios = $bios
     memory = $mem
     gpus = $gpus
-    pcie = $pcie
     physicalDisks = $physDisks
+    diskDrives = $diskDrives
     logicalDisks = $logDisks
     signedDrivers = $drivers
     problemDevices = $problems
@@ -169,16 +186,39 @@ $result | ConvertTo-Json -Compress -Depth 5
         .map_err(|e| format!("Failed to parse CIM hardware inventory JSON: {e}"))
 }
 
+/// Lightweight live telemetry sample (CPU real boost clocks + GPU clocks/temp) for 2-second UI polling.
+pub fn poll_live_telemetry(base_clock_mhz: u32, logical_processors: usize) -> LiveTelemetrySnapshot {
+    let nv_handle = std::thread::spawn(query_nvidia_smi);
+    let cpu_clocks = poll_live_cpu_boost_clocks(base_clock_mhz, logical_processors);
+    let nv_list = nv_handle.join().unwrap_or_default();
+
+    let gpus = nv_list
+        .into_iter()
+        .map(|n| LiveGpuSample {
+            name: n.name,
+            current_core_clock_mhz: n.current_core_mhz,
+            current_mem_clock_mhz: n.current_mem_mhz,
+            temperature_c: n.temperature_c,
+        })
+        .collect();
+
+    LiveTelemetrySnapshot {
+        sampled_at: Utc::now().to_rfc3339(),
+        cpu_average_mhz: cpu_clocks.average_mhz,
+        cpu_peak_mhz: cpu_clocks.peak_mhz,
+        core_clocks_mhz: cpu_clocks.core_clocks_mhz,
+        gpus,
+    }
+}
+
 /// Run a complete live Windows hardware, frequency, driver, and debloat audit.
 pub fn run_full_system_scan() -> Result<SystemScanReport, String> {
-    // Run batched CIM inventory, NVIDIA telemetry, powercfg, TRIM, displays, DXGI, and debloat scan in parallel threads!
     let cim_handle = std::thread::spawn(collect_batched_cim_inventory);
     let nv_handle = std::thread::spawn(query_nvidia_smi);
     let power_handle = std::thread::spawn(query_power_scheme_and_throttle);
     let trim_handle = std::thread::spawn(query_trim_status);
     let debloat_handle = std::thread::spawn(debloat::scan_debloat_state);
 
-    // Direct ultra-fast Win32 API calls on current thread
     let is_elevated = is_process_elevated();
     let dxgi = enumerate_dxgi_adapters();
     let displays = enumerate_displays();
@@ -206,7 +246,10 @@ pub fn run_full_system_scan() -> Result<SystemScanReport, String> {
     });
 
     let logical_procs = raw_cpu.number_of_logical_processors.unwrap_or(1) as usize;
-    let live_clocks = sample_live_cpu_clocks(logical_procs);
+    let base_mhz = raw_cpu.max_clock_speed.unwrap_or(0);
+    // Prefer real CPPC/HWP boost perf counters (>100% base clock), fallback to CallNtPowerInformation
+    let live_clocks = compute_boost_clocks_from_perf(&cim.cpu_perf, base_mhz)
+        .unwrap_or_else(|| sample_live_cpu_clocks(logical_procs));
     let cpu_vendor = raw_cpu.manufacturer.clone().unwrap_or_default();
 
     let motherboard = analyze_motherboard(cim.base_board.as_ref(), cim.bios.as_ref());
@@ -223,20 +266,34 @@ pub fn run_full_system_scan() -> Result<SystemScanReport, String> {
     );
     let memory = analyze_memory(&cim.memory, &motherboard.manufacturer, &cpu_vendor);
 
-    let mut pcie_map = HashMap::new();
-    for p in cim.pcie {
-        pcie_map.insert(p.instance_id.to_uppercase(), p);
-    }
-    // Enrich PCIe link speed/width via direct native Win32 CfgMgr32 (bypasses WMI permission quirks and works for all GPUs!)
+    // Query GPU PCIe link speed/width via direct native Win32 CfgMgr32
+    let mut pcie_map: HashMap<String, PcieLinkInfo> = HashMap::new();
     for g in &cim.gpus {
         if let Some(pnp_id) = g.pnp_device_id.as_deref() {
-            if let Some(native_pcie) = crate::hardware::gpu::query_pcie_link_native(pnp_id) {
+            if let Some(native_pcie) = query_pcie_link_native(pnp_id) {
                 pcie_map.insert(pnp_id.to_uppercase(), native_pcie);
             }
         }
     }
     let gpus = analyze_gpus(&cim.gpus, &dxgi, &pcie_map, &nv_list, hags_enabled);
-    let storage = analyze_storage(&cim.physical_disks, &cim.logical_disks, trim_ntfs, trim_refs);
+
+    // Resolve NVMe drive PCIe Gen/Lane link via native CfgMgr32 CM_Get_Parent on Win32_DiskDrive PNPDeviceID
+    let mut nvme_pcie_by_model: HashMap<String, PcieLinkInfo> = HashMap::new();
+    for d in &cim.disk_drives {
+        if let (Some(model), Some(pnp_id)) = (d.model.as_deref(), d.pnp_device_id.as_deref()) {
+            if let Some(pcie) = query_parent_pcie_link_native(pnp_id) {
+                nvme_pcie_by_model.insert(model.trim().to_uppercase(), pcie);
+            }
+        }
+    }
+
+    let storage = analyze_storage(
+        &cim.physical_disks,
+        &cim.logical_disks,
+        &nvme_pcie_by_model,
+        trim_ntfs,
+        trim_refs,
+    );
     let drivers = analyze_drivers(
         &cim.signed_drivers,
         &cim.problem_devices,
@@ -280,6 +337,7 @@ pub fn run_full_system_scan() -> Result<SystemScanReport, String> {
     Ok(SystemScanReport {
         scanned_at: Utc::now().to_rfc3339(),
         is_elevated,
+        backup_dir: safety::backups_dir().to_string_lossy().to_string(),
         os_name,
         os_build,
         architecture,

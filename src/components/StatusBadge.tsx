@@ -1,70 +1,61 @@
 import React from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { RiskLevel, Severity } from "@/types/system";
 
 export const SeverityBadge: React.FC<{ severity: Severity; label?: string }> = ({
   severity,
   label,
 }) => {
-  const styles: Record<Severity, { cls: string; icon: React.ReactNode; defaultLabel: string }> = {
+  const styles: Record<Severity, { dot: string; text: string; defaultLabel: string }> = {
     optimal: {
-      cls: "bg-emerald-500/12 text-emerald-300 border-emerald-500/25",
-      icon: <CheckCircle2 className="h-3.5 w-3.5" />,
+      dot: "bg-emerald-400",
+      text: "text-emerald-300",
       defaultLabel: "Optimal",
     },
     info: {
-      cls: "bg-cyan-500/12 text-cyan-300 border-cyan-500/25",
-      icon: <Info className="h-3.5 w-3.5" />,
-      defaultLabel: "Advisory",
+      dot: "bg-sky-400",
+      text: "text-slate-300",
+      defaultLabel: "Tip",
     },
     warning: {
-      cls: "bg-amber-500/12 text-amber-300 border-amber-500/25",
-      icon: <AlertTriangle className="h-3.5 w-3.5" />,
-      defaultLabel: "Suboptimal",
+      dot: "bg-amber-400",
+      text: "text-amber-300",
+      defaultLabel: "Attention",
     },
     critical: {
-      cls: "bg-rose-500/14 text-rose-300 border-rose-500/30",
-      icon: <AlertCircle className="h-3.5 w-3.5" />,
+      dot: "bg-rose-400",
+      text: "text-rose-300",
       defaultLabel: "Critical",
     },
   };
 
   const s = styles[severity];
   return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium ${s.cls}`}
-    >
-      {s.icon}
+    <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${s.text}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />
       <span>{label ?? s.defaultLabel}</span>
     </span>
   );
 };
 
 export const RiskBadge: React.FC<{ risk: RiskLevel }> = ({ risk }) => {
-  const map: Record<RiskLevel, { cls: string; text: string; icon: React.ReactNode }> = {
+  const map: Record<RiskLevel, { cls: string; text: string }> = {
     safe: {
-      cls: "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
+      cls: "text-emerald-400/90",
       text: "Safe",
-      icon: <ShieldCheck className="h-3 w-3" />,
     },
     moderate: {
-      cls: "bg-amber-500/10 text-amber-300 border-amber-500/20",
+      cls: "text-amber-400/90",
       text: "Moderate",
-      icon: <ShieldAlert className="h-3 w-3" />,
     },
     advanced: {
-      cls: "bg-rose-500/10 text-rose-300 border-rose-500/20",
+      cls: "text-rose-400/90",
       text: "Advanced",
-      icon: <AlertTriangle className="h-3 w-3" />,
     },
   };
 
   const item = map[risk];
   return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-medium ${item.cls}`}
-    >
-      {item.icon}
+    <span className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${item.cls}`}>
       {item.text}
     </span>
   );

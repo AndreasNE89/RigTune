@@ -14,6 +14,7 @@ pub struct RawDimm {
     #[serde(rename = "SMBIOSMemoryType")]
     pub smbios_memory_type: Option<u32>,
     pub device_locator: Option<String>,
+    pub bank_label: Option<String>,
 }
 
 /// Map SMBIOSMemoryType integer to human-readable DDR generation.
@@ -262,6 +263,7 @@ pub fn build_bios_memory_guide(board_manufacturer: &str, cpu_vendor: &str, ddr_g
 pub fn analyze_memory(raw_dimms: &[RawDimm], board_manufacturer: &str, cpu_vendor: &str) -> MemoryReport {
     let mut dimms = Vec::new();
     let mut total_bytes: u64 = 0;
+    let mut distinct_channels = std::collections::HashSet::new();
 
     for raw in raw_dimms {
         let cap = raw.capacity.unwrap_or(0);
@@ -281,13 +283,32 @@ pub fn analyze_memory(raw_dimms: &[RawDimm], board_manufacturer: &str, cpu_vendo
             None => ("SMBIOS / JEDEC".to_string(), None),
         };
 
+        let dev_loc = raw
+            .device_locator
+            .clone()
+            .unwrap_or_else(|| "DIMM".to_string())
+            .trim()
+            .to_string();
+        let bank = raw
+            .bank_label
+            .clone()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        if !bank.is_empty() {
+            distinct_channels.insert(bank.to_uppercase());
+        }
+
+        let slot = if !bank.is_empty() && !dev_loc.to_uppercase().contains(&bank.to_uppercase()) {
+            let clean_bank = bank.strip_prefix("P0 ").unwrap_or(&bank);
+            format!("{clean_bank} / {dev_loc}")
+        } else {
+            dev_loc
+        };
+
         dimms.push(MemoryDimm {
-            slot: raw
-                .device_locator
-                .clone()
-                .unwrap_or_else(|| "DIMM".to_string())
-                .trim()
-                .to_string(),
+            slot,
             manufacturer: raw
                 .manufacturer
                 .clone()
@@ -349,9 +370,11 @@ pub fn analyze_memory(raw_dimms: &[RawDimm], board_manufacturer: &str, cpu_vendo
     };
 
     let dimm_count = dimms.len();
+    let same_channel_mislotted = dimm_count >= 2 && distinct_channels.len() == 1;
     let channel_mode = match dimm_count {
         0 => MemoryChannelMode::Unknown,
         1 => MemoryChannelMode::SingleChannel,
+        _ if same_channel_mislotted => MemoryChannelMode::SingleChannel,
         2 => MemoryChannelMode::DualChannel,
         _ => MemoryChannelMode::MultiChannel,
     };
@@ -407,14 +430,27 @@ pub fn analyze_memory(raw_dimms: &[RawDimm], board_manufacturer: &str, cpu_vendo
         if status == Severity::Optimal {
             status = Severity::Warning;
         }
-        findings.push(Finding {
-            id: "ram-single-channel".to_string(),
-            severity: Severity::Warning,
-            title: "Single-channel memory detected (1 DIMM installed)".to_string(),
-            summary: "Only one memory module is populated, cutting memory bandwidth roughly in half compared to dual-channel.".to_string(),
-            recommendation: "Install a matched second DIMM in the recommended dual-channel slot (typically A2 + B2) if your board supports dual channel.".to_string(),
-            impact: "High — major memory bandwidth and frame-time improvement".to_string(),
-        });
+        if same_channel_mislotted {
+            findings.push(Finding {
+                id: "ram-same-channel-mislotted".to_string(),
+                severity: Severity::Warning,
+                title: format!(
+                    "All {dimm_count} RAM sticks installed in the same memory channel (Single Channel)"
+                ),
+                summary: "SMBIOS BankLabel reports all populated DIMMs share one memory channel, halving effective memory bandwidth.".to_string(),
+                recommendation: "Move one DIMM to the alternating channel slot (typically slots A2 + B2 per motherboard manual) to enable Dual Channel.".to_string(),
+                impact: "High — doubles memory bandwidth and significantly improves gaming frame-times".to_string(),
+            });
+        } else {
+            findings.push(Finding {
+                id: "ram-single-channel".to_string(),
+                severity: Severity::Warning,
+                title: "Single-channel memory detected (1 DIMM installed)".to_string(),
+                summary: "Only one memory module is populated, cutting memory bandwidth roughly in half compared to dual-channel.".to_string(),
+                recommendation: "Install a matched second DIMM in the recommended dual-channel slot (typically A2 + B2) if your board supports dual channel.".to_string(),
+                impact: "High — major memory bandwidth and frame-time improvement".to_string(),
+            });
+        }
     }
 
     // Check mismatched speeds across DIMMs
@@ -486,6 +522,7 @@ mod tests {
                 configured_clock_speed: Some(6000),
                 smbios_memory_type: Some(34),
                 device_locator: Some("DIMM_A2".into()),
+                bank_label: Some("P0 CHANNEL A".into()),
             },
             RawDimm {
                 manufacturer: Some("Kingston".into()),
@@ -495,6 +532,7 @@ mod tests {
                 configured_clock_speed: Some(6000),
                 smbios_memory_type: Some(34),
                 device_locator: Some("DIMM_B2".into()),
+                bank_label: Some("P0 CHANNEL B".into()),
             },
         ];
 
@@ -520,6 +558,7 @@ mod tests {
                 configured_clock_speed: Some(4800),
                 smbios_memory_type: Some(34),
                 device_locator: Some("DIMM 1".into()),
+                bank_label: Some("P0 CHANNEL A".into()),
             },
             RawDimm {
                 manufacturer: Some("Corsair".into()),
@@ -529,6 +568,7 @@ mod tests {
                 configured_clock_speed: Some(4800),
                 smbios_memory_type: Some(34),
                 device_locator: Some("DIMM 2".into()),
+                bank_label: Some("P0 CHANNEL B".into()),
             },
         ];
 
@@ -538,5 +578,38 @@ mod tests {
         assert_eq!(report.estimated_rated_speed_mt, 6000);
         assert_eq!(report.bios_guide.brand, "MSI");
         assert!(report.findings.iter().any(|f| f.id == "ram-xmp-disabled"));
+    }
+
+    #[test]
+    fn detects_same_channel_mislotted_dimms() {
+        let dimms = vec![
+            RawDimm {
+                manufacturer: Some("Kingston".into()),
+                part_number: Some("KF560C36-16".into()),
+                capacity: Some(17179869184),
+                speed: Some(4800),
+                configured_clock_speed: Some(6000),
+                smbios_memory_type: Some(34),
+                device_locator: Some("DIMM 1".into()),
+                bank_label: Some("P0 CHANNEL A".into()),
+            },
+            RawDimm {
+                manufacturer: Some("Kingston".into()),
+                part_number: Some("KF560C36-16".into()),
+                capacity: Some(17179869184),
+                speed: Some(4800),
+                configured_clock_speed: Some(6000),
+                smbios_memory_type: Some(34),
+                device_locator: Some("DIMM 2".into()),
+                bank_label: Some("P0 CHANNEL A".into()),
+            },
+        ];
+        let report = analyze_memory(&dimms, "ASUS", "AuthenticAMD");
+        assert_eq!(report.channel_mode, MemoryChannelMode::SingleChannel);
+        assert_eq!(report.status, Severity::Warning);
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.id == "ram-same-channel-mislotted"));
     }
 }

@@ -1,5 +1,5 @@
 use crate::models::{CpuReport, Finding, Severity};
-use crate::shell::run_command_silent;
+use crate::shell::{run_command_silent, run_powershell};
 use serde::Deserialize;
 
 pub const GUID_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -16,6 +16,14 @@ pub struct RawCpu {
     pub number_of_logical_processors: Option<u32>,
     pub max_clock_speed: Option<u32>,
     pub current_clock_speed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RawCpuPerfCounter {
+    pub name: Option<String>,
+    pub percent_processor_performance: Option<u64>,
+    pub processor_frequency: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,7 +48,78 @@ pub fn is_x3d_cpu(name: &str) -> bool {
     name.to_uppercase().contains("X3D")
 }
 
-/// Query real-time per-logical-processor clocks directly via Win32 CallNtPowerInformation(ProcessorInformation).
+/// Convert `Win32_PerfFormattedData_Counters_ProcessorInformation` per-core `% Processor Performance`
+/// into real effective boost MHz (captures CPPC / Intel HWP boost clocks > 100% of base clock).
+pub fn compute_boost_clocks_from_perf(
+    counters: &[RawCpuPerfCounter],
+    base_clock_mhz: u32,
+) -> Option<LiveCpuClocks> {
+    let mut per_core: Vec<(u32, u32, u32)> = Vec::new(); // (group, core_idx, mhz)
+
+    for c in counters {
+        let Some(name) = c.name.as_deref() else {
+            continue;
+        };
+        if name.contains("_Total") {
+            continue;
+        }
+        let Some((grp_s, idx_s)) = name.split_once(',') else {
+            continue;
+        };
+        let (Ok(grp), Ok(idx)) = (grp_s.trim().parse::<u32>(), idx_s.trim().parse::<u32>()) else {
+            continue;
+        };
+        let pct = c.percent_processor_performance.unwrap_or(0);
+        let base = c
+            .processor_frequency
+            .filter(|&f| f > 0)
+            .unwrap_or(base_clock_mhz);
+        if pct > 0 && base > 0 {
+            let eff_mhz = ((base as u64 * pct) / 100).clamp(400, 9000) as u32;
+            per_core.push((grp, idx, eff_mhz));
+        }
+    }
+
+    if per_core.is_empty() {
+        return None;
+    }
+
+    per_core.sort_by_key(|&(g, i, _)| (g, i));
+    let clocks: Vec<u32> = per_core.into_iter().map(|(_, _, mhz)| mhz).collect();
+    let peak = clocks.iter().copied().max().unwrap_or(0);
+    let avg = (clocks.iter().map(|&c| c as u64).sum::<u64>() / clocks.len() as u64) as u32;
+
+    Some(LiveCpuClocks {
+        core_clocks_mhz: clocks,
+        max_reported_mhz: peak.max(base_clock_mhz),
+        average_mhz: avg,
+        peak_mhz: peak,
+    })
+}
+
+/// Fast live boost clock query for the 2-second Hardware & Clocks live telemetry poller.
+pub fn poll_live_cpu_boost_clocks(base_clock_mhz: u32, logical_processors: usize) -> LiveCpuClocks {
+    let script = r#"
+@(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | ForEach-Object {
+    [PSCustomObject]@{
+        Name = $_.Name
+        PercentProcessorPerformance = [uint64]$_.PercentProcessorPerformance
+        ProcessorFrequency = [uint32]$_.ProcessorFrequency
+    }
+}) | ConvertTo-Json -Compress
+"#;
+    if let Ok(json) = run_powershell(script) {
+        if let Ok(counters) = serde_json::from_str::<Vec<RawCpuPerfCounter>>(&json) {
+            if let Some(boost) = compute_boost_clocks_from_perf(&counters, base_clock_mhz) {
+                return boost;
+            }
+        }
+    }
+    sample_live_cpu_clocks(logical_processors)
+}
+
+/// Query per-logical-processor clocks directly via Win32 CallNtPowerInformation(ProcessorInformation)
+/// (used as instant fallback if perf counters are unavailable).
 #[cfg(windows)]
 pub fn sample_live_cpu_clocks(logical_processors: usize) -> LiveCpuClocks {
     use windows::Win32::System::Power::{CallNtPowerInformation, ProcessorInformation};
@@ -103,7 +182,6 @@ pub fn is_on_battery_power() -> bool {
 
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) }.is_ok() {
-        // ACLineStatus == 0 means Offline (on battery), 1 means Online (plugged in)
         return status.ACLineStatus == 0;
     }
     false
@@ -114,9 +192,133 @@ pub fn is_on_battery_power() -> bool {
     false
 }
 
-/// Parse `powercfg /getactivescheme` output into (guid, name).
+/// Format a Win32 GUID into lowercase canonical string `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+#[cfg(windows)]
+fn format_win_guid(g: &windows::core::GUID) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7],
+    )
+}
+
+/// Locale-independent native Win32 Power API query (`powrprof.dll`):
+/// reads active power scheme GUID, friendly name, and AC Processor Min/Max State (%)
+/// without parsing localized `powercfg.exe` stdout strings.
+#[cfg(windows)]
+fn query_power_scheme_native() -> Option<(String, String, Option<u32>, Option<u32>)> {
+    use windows::core::GUID;
+    use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
+    use windows::Win32::System::Power::{
+        PowerGetActiveScheme, PowerReadACValueIndex, PowerReadFriendlyName,
+    };
+
+    // Standard Windows Power Policy Subgroup & Setting GUIDs:
+    // SUB_PROCESSOR:   54533251-82be-4824-96c1-47b60b740d00
+    // PROCTHROTTLEMIN: 893dee8e-2bef-41e0-89c6-b55d0929964c
+    // PROCTHROTTLEMAX: bc5038f7-23e0-4960-96da-33abaf5935ec
+    const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+    const PROCTHROTTLEMIN: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+    const PROCTHROTTLEMAX: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
+
+    unsafe {
+        let mut scheme_ptr: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut scheme_ptr) != ERROR_SUCCESS || scheme_ptr.is_null() {
+            return None;
+        }
+        let scheme_guid = *scheme_ptr;
+        let _ = LocalFree(HLOCAL(scheme_ptr as *mut _));
+
+        let guid_str = format_win_guid(&scheme_guid);
+
+        // Read friendly scheme name (UTF-16)
+        let mut name_buf_bytes: u32 = 0;
+        let _ = PowerReadFriendlyName(
+            None,
+            Some(&scheme_guid),
+            None,
+            None,
+            None,
+            &mut name_buf_bytes,
+        );
+        let friendly_name = if name_buf_bytes >= 2 {
+            let mut buf = vec![0u8; name_buf_bytes as usize];
+            if PowerReadFriendlyName(
+                None,
+                Some(&scheme_guid),
+                None,
+                None,
+                Some(buf.as_mut_ptr()),
+                &mut name_buf_bytes,
+            ) == ERROR_SUCCESS
+            {
+                let u16s: Vec<u16> = buf
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&w| w != 0)
+                    .collect();
+                String::from_utf16_lossy(&u16s).trim().to_string()
+            } else {
+                known_power_plan_name(&guid_str)
+            }
+        } else {
+            known_power_plan_name(&guid_str)
+        };
+
+        let mut min_val: u32 = 0;
+        let min_pct = if PowerReadACValueIndex(
+            None,
+            Some(&scheme_guid),
+            Some(&SUB_PROCESSOR),
+            Some(&PROCTHROTTLEMIN),
+            &mut min_val,
+        ) == ERROR_SUCCESS
+        {
+            Some(min_val)
+        } else {
+            None
+        };
+
+        let mut max_val: u32 = 0;
+        let max_pct = if PowerReadACValueIndex(
+            None,
+            Some(&scheme_guid),
+            Some(&SUB_PROCESSOR),
+            Some(&PROCTHROTTLEMAX),
+            &mut max_val,
+        ) == ERROR_SUCCESS
+        {
+            Some(max_val)
+        } else {
+            None
+        };
+
+        Some((guid_str, friendly_name, min_pct, max_pct))
+    }
+}
+
+#[cfg(windows)]
+fn known_power_plan_name(guid: &str) -> String {
+    match guid {
+        GUID_BALANCED => "Balanced".to_string(),
+        GUID_HIGH_PERFORMANCE => "High performance".to_string(),
+        GUID_POWER_SAVER => "Power saver".to_string(),
+        GUID_ULTIMATE_PERFORMANCE => "Ultimate Performance".to_string(),
+        _ => "Custom Power Plan".to_string(),
+    }
+}
+
+/// Parse `powercfg /getactivescheme` output into (guid, name) (fallback path).
 pub fn parse_active_power_scheme(output: &str) -> (String, String) {
-    // Example: "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)"
     let guid = output
         .split("GUID:")
         .nth(1)
@@ -126,13 +328,17 @@ pub fn parse_active_power_scheme(output: &str) -> (String, String) {
 
     let name = output
         .find('(')
-        .and_then(|start| output[start + 1..].rfind(')').map(|end| output[start + 1..start + 1 + end].trim().to_string()))
+        .and_then(|start| {
+            output[start + 1..]
+                .rfind(')')
+                .map(|end| output[start + 1..start + 1 + end].trim().to_string())
+        })
         .unwrap_or_else(|| "Unknown".to_string());
 
     (guid, name)
 }
 
-/// Parse AC percentage value from `powercfg /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX`.
+/// Parse AC percentage value from `powercfg /query` (fallback path for English systems).
 pub fn parse_powercfg_ac_percent(output: &str) -> Option<u32> {
     for line in output.lines() {
         let trimmed = line.trim();
@@ -149,6 +355,11 @@ pub fn parse_powercfg_ac_percent(output: &str) -> Option<u32> {
 }
 
 pub fn query_power_scheme_and_throttle() -> (String, String, Option<u32>, Option<u32>) {
+    #[cfg(windows)]
+    if let Some(native) = query_power_scheme_native() {
+        return native;
+    }
+
     let scheme_out = run_command_silent("powercfg", &["/getactivescheme"]).unwrap_or_default();
     let (guid, name) = parse_active_power_scheme(&scheme_out);
 
@@ -183,7 +394,6 @@ pub fn read_game_mode_enabled() -> bool {
                 return val != 0;
             }
         }
-        // On Windows 11, AutoGameModeEnabled is ON by default if the registry value is absent.
         true
     }
     #[cfg(not(windows))]
@@ -236,23 +446,21 @@ pub fn analyze_cpu(
     let is_x3d = is_x3d_cpu(&name);
 
     let (rec_guid, rec_name) = if is_dual_ccd_x3d {
-        (GUID_BALANCED.to_string(), "Balanced (Required for Dual-CCD X3D Core Parking)".to_string())
+        (
+            GUID_BALANCED.to_string(),
+            "Balanced (Required for Dual-CCD X3D Core Parking)".to_string(),
+        )
     } else if is_on_battery {
         (GUID_BALANCED.to_string(), "Balanced".to_string())
+    } else if active_guid == GUID_HIGH_PERFORMANCE || active_guid == GUID_ULTIMATE_PERFORMANCE {
+        (active_guid.clone(), active_name.clone())
     } else {
-        // Modern Windows 11 CPPC/Thread Director works great on Balanced or High Performance,
-        // only Power Saver severely throttles desktops.
-        if active_guid == GUID_HIGH_PERFORMANCE || active_guid == GUID_ULTIMATE_PERFORMANCE {
-            (active_guid.clone(), active_name.clone())
-        } else {
-            (GUID_BALANCED.to_string(), "Balanced".to_string())
-        }
+        (GUID_BALANCED.to_string(), "Balanced".to_string())
     };
 
     let mut findings = Vec::new();
     let mut status = Severity::Optimal;
 
-    // 1. Check Processor Maximum State throttle cap (< 100%)
     if let Some(max_pct) = max_state_pct {
         if max_pct < 100 && !is_on_battery {
             status = Severity::Critical;
@@ -269,7 +477,6 @@ pub fn analyze_cpu(
         }
     }
 
-    // 2. Check Power Saver mode while plugged in
     if active_guid == GUID_POWER_SAVER && !is_on_battery {
         if status != Severity::Critical {
             status = Severity::Warning;
@@ -284,7 +491,6 @@ pub fn analyze_cpu(
         });
     }
 
-    // 3. Dual-CCD Ryzen X3D specialist check (7900X3D, 7950X3D, 9900X3D, 9950X3D)
     if is_dual_ccd_x3d {
         if active_guid != GUID_BALANCED {
             if status == Severity::Optimal {
@@ -374,6 +580,31 @@ pub fn analyze_cpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computes_real_boost_clocks_above_base_from_perf_counters() {
+        let counters = vec![
+            RawCpuPerfCounter {
+                name: Some("0,0".into()),
+                percent_processor_performance: Some(121),
+                processor_frequency: Some(4400),
+            },
+            RawCpuPerfCounter {
+                name: Some("0,1".into()),
+                percent_processor_performance: Some(125),
+                processor_frequency: Some(4400),
+            },
+            RawCpuPerfCounter {
+                name: Some("_Total".into()),
+                percent_processor_performance: Some(123),
+                processor_frequency: Some(4400),
+            },
+        ];
+        let boost = compute_boost_clocks_from_perf(&counters, 4400).unwrap();
+        assert_eq!(boost.core_clocks_mhz, vec![5324, 5500]);
+        assert_eq!(boost.peak_mhz, 5500);
+        assert_eq!(boost.average_mhz, 5412);
+    }
 
     #[test]
     fn parses_powercfg_outputs() {

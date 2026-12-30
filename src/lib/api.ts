@@ -10,6 +10,7 @@ import type {
   AuditLogEntry,
   BackupSnapshot,
   DriverUpdateCheckResult,
+  LiveTelemetrySnapshot,
   Severity,
   SystemScanReport,
 } from "@/types/system";
@@ -18,7 +19,6 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-// In-memory state only used in browser preview mode outside Tauri
 let previewReport: SystemScanReport | null = null;
 let previewBackups: BackupSnapshot[] = [...PREVIEW_BACKUPS];
 let previewAudit: AuditLogEntry[] = [...PREVIEW_AUDIT];
@@ -35,6 +35,37 @@ export async function scanSystem(): Promise<SystemScanReport> {
     return invoke<SystemScanReport>("scan_system");
   }
   return structuredClone(ensurePreviewReport());
+}
+
+export async function pollLiveTelemetry(
+  baseClockMhz: number,
+  logicalProcessors: number,
+): Promise<LiveTelemetrySnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<LiveTelemetrySnapshot>("poll_live_telemetry", {
+      baseClockMhz,
+      logicalProcessors,
+    });
+  }
+  const rep = ensurePreviewReport();
+  const jitter = () => Math.round((Math.random() - 0.5) * 180);
+  const clocks = rep.cpu.coreClocksMhz.map((c) => Math.max(2400, c + jitter()));
+  const avg = Math.round(clocks.reduce((a, b) => a + b, 0) / Math.max(1, clocks.length));
+  const peak = Math.max(...clocks, baseClockMhz);
+  return {
+    sampledAt: new Date().toISOString(),
+    cpuAverageMhz: avg,
+    cpuPeakMhz: peak,
+    coreClocksMhz: clocks,
+    gpus: rep.gpus
+      .filter((g) => g.currentCoreClockMhz != null)
+      .map((g) => ({
+        name: g.name,
+        currentCoreClockMhz: (g.currentCoreClockMhz ?? 2600) + Math.round((Math.random() - 0.5) * 45),
+        currentMemClockMhz: g.currentMemClockMhz,
+        temperatureC: g.temperatureC != null ? Number((g.temperatureC + (Math.random() - 0.5)).toFixed(1)) : null,
+      })),
+  };
 }
 
 export async function checkDriverUpdates(): Promise<DriverUpdateCheckResult> {
@@ -86,9 +117,11 @@ export async function applyTweaks(
     dryRun,
     message: msg,
     details: tweakIds.map((id) => `${dryRun ? "[Dry Run] " : ""}${apply ? "Set" : "Revert"} ${id}`),
+    errors: [],
     backupId: dryRun ? null : previewBackups[0]?.id ?? null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -122,9 +155,11 @@ export async function removeAppxPackages(
       ? `[Dry Run] Would remove ${packageFullNames.length} package(s).`
       : `Removed ${packageFullNames.length} package(s).`,
     details: packageFullNames,
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -146,9 +181,11 @@ export async function toggleStartupItem(
     dryRun,
     message: `${dryRun ? "[Dry Run] " : ""}${enable ? "Enabled" : "Disabled"} startup entry.`,
     details: [itemId],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -160,47 +197,56 @@ export async function cleanCaches(locationIds: string[], dryRun: boolean): Promi
   const freed = rep.debloat.cacheSummary.totalReclaimableMb;
   if (!dryRun) {
     rep.debloat.cacheSummary.totalReclaimableMb = 0;
-    rep.debloat.cacheSummary.locations = rep.debloat.cacheSummary.locations.map((l) => ({
-      ...l,
-      sizeMb: 0,
-      fileCount: 0,
-    }));
+    rep.debloat.cacheSummary.locations = rep.debloat.cacheSummary.locations.map((l) =>
+      locationIds.includes("safe") && !l.safeToClean ? l : { ...l, sizeMb: 0, fileCount: 0 },
+    );
   }
   return {
     success: true,
     dryRun,
     message: `${dryRun ? "[Dry Run] Would reclaim" : "Reclaimed"} ${freed.toFixed(1)} MB.`,
     details: locationIds,
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
 export async function setDisplayRefresh(
   deviceName: string,
   targetHz: number,
+  persist: boolean,
   dryRun: boolean,
 ): Promise<ActionResult> {
   if (isTauriRuntime()) {
-    return invoke<ActionResult>("set_display_refresh", { deviceName, targetHz, dryRun });
+    return invoke<ActionResult>("set_display_refresh", { deviceName, targetHz, persist, dryRun });
   }
   const rep = ensurePreviewReport();
-  if (!dryRun) {
-    const d = rep.displays.find((x) => x.deviceName === deviceName);
-    if (d) {
-      d.currentHz = targetHz;
-      d.status = targetHz + 2 >= d.maxSupportedHz ? "optimal" : "warning";
+  const d = rep.displays.find((x) => x.deviceName === deviceName);
+  const previousHz = d?.currentHz ?? 60;
+  if (!dryRun && d) {
+    d.currentHz = targetHz;
+    d.status = targetHz + 2 >= d.maxSupportedHz ? "optimal" : "warning";
+    if (d.status === "optimal") {
+      rep.recommendations = rep.recommendations.filter((r) => r.actionType !== "set_display_refresh");
     }
   }
   return {
     success: true,
     dryRun,
-    message: `${dryRun ? "[Dry Run] Verified" : "Updated"} ${deviceName} to ${targetHz}Hz.`,
+    message: dryRun
+      ? `[Dry Run] Verified ${deviceName} supports ${targetHz}Hz.`
+      : persist
+        ? `Saved ${deviceName} at ${targetHz}Hz.`
+        : `Temporarily switched ${deviceName} from ${previousHz}Hz to ${targetHz}Hz.`,
     details: [],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz,
   };
 }
 
@@ -214,15 +260,18 @@ export async function setPowerPlan(guid: string, dryRun: boolean): Promise<Actio
     rep.cpu.activePowerPlanName =
       guid === "381b4222-f694-41f0-9685-ff5bb260df2e" ? "Balanced" : "High performance";
     rep.cpu.status = "optimal";
+    rep.recommendations = rep.recommendations.filter((r) => r.actionType !== "set_power_plan");
   }
   return {
     success: true,
     dryRun,
     message: `${dryRun ? "[Dry Run] Would switch" : "Switched"} power plan to ${guid}.`,
     details: [`powercfg /setactive ${guid}`],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -235,9 +284,11 @@ export async function fixCpuThrottle(dryRun: boolean): Promise<ActionResult> {
     dryRun,
     message: `${dryRun ? "[Dry Run] Would restore" : "Restored"} AC Maximum Processor State to 100%.`,
     details: [],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -250,9 +301,11 @@ export async function enableNtfsTrim(dryRun: boolean): Promise<ActionResult> {
     dryRun,
     message: `${dryRun ? "[Dry Run] Would enable" : "Enabled"} NTFS SSD TRIM.`,
     details: [],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -272,9 +325,11 @@ export async function rollbackBackup(snapshotId: string, dryRun: boolean): Promi
     dryRun,
     message: `${dryRun ? "[Dry Run] Verified rollback for" : "Rolled back"} ${snapshotId}.`,
     details: [],
+    errors: [],
     backupId: snapshotId,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -297,9 +352,11 @@ export async function createRestorePoint(
     dryRun,
     message: `${dryRun ? "[Dry Run] Would create" : "Created"} Restore Point: ${description}`,
     details: [],
+    errors: [],
     backupId: null,
     requiresReboot: false,
     requiresAdmin: false,
+    previousHz: null,
   };
 }
 
@@ -315,6 +372,12 @@ export async function openExternalUrl(url: string): Promise<void> {
     await invoke("open_external_url", { url });
   } else {
     window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export async function openBackupFolder(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("open_backup_folder");
   }
 }
 
@@ -351,7 +414,7 @@ export function severityRank(sev: Severity): number {
 
 export function scoreColorClass(score: number): string {
   if (score >= 90) return "text-emerald-400";
-  if (score >= 75) return "text-cyan-400";
+  if (score >= 75) return "text-sky-400";
   if (score >= 55) return "text-amber-400";
   return "text-rose-400";
 }

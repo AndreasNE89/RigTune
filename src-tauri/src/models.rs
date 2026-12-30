@@ -293,6 +293,8 @@ pub struct TweakStatus {
     pub description: String,
     pub risk: RiskLevel,
     pub requires_admin: bool,
+    pub requires_reboot: bool,
+    pub requires_explorer_restart: bool,
     pub is_applied: bool,
     pub current_state_label: String,
     pub target_state_label: String,
@@ -338,6 +340,8 @@ pub struct CacheLocation {
     pub file_count: u64,
     pub safe_to_clean: bool,
     pub requires_admin: bool,
+    pub access_denied: bool,
+    pub caution_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +394,7 @@ pub struct Recommendation {
 pub struct SystemScanReport {
     pub scanned_at: String,
     pub is_elevated: bool,
+    pub backup_dir: String,
     pub os_name: String,
     pub os_build: String,
     pub architecture: String,
@@ -407,14 +412,37 @@ pub struct SystemScanReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LiveGpuSample {
+    pub name: String,
+    pub current_core_clock_mhz: Option<u32>,
+    pub current_mem_clock_mhz: Option<u32>,
+    pub temperature_c: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTelemetrySnapshot {
+    pub sampled_at: String,
+    pub cpu_average_mhz: u32,
+    pub cpu_peak_mhz: u32,
+    pub core_clocks_mhz: Vec<u32>,
+    pub gpus: Vec<LiveGpuSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub success: bool,
     pub dry_run: bool,
     pub message: String,
     pub details: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
     pub backup_id: Option<String>,
     pub requires_reboot: bool,
     pub requires_admin: bool,
+    #[serde(default)]
+    pub previous_hz: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

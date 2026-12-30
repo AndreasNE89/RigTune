@@ -225,6 +225,8 @@ export interface TweakStatus {
   description: string;
   risk: RiskLevel;
   requiresAdmin: boolean;
+  requiresReboot: boolean;
+  requiresExplorerRestart: boolean;
   isApplied: boolean;
   currentStateLabel: string;
   targetStateLabel: string;
@@ -264,6 +266,8 @@ export interface CacheLocation {
   fileCount: number;
   safeToClean: boolean;
   requiresAdmin: boolean;
+  accessDenied: boolean;
+  cautionNote: string | null;
 }
 
 export interface CacheSummary {
@@ -306,6 +310,7 @@ export interface Recommendation {
 export interface SystemScanReport {
   scannedAt: string;
   isElevated: boolean;
+  backupDir: string;
   osName: string;
   osBuild: string;
   architecture: string;
@@ -321,14 +326,31 @@ export interface SystemScanReport {
   recommendations: Recommendation[];
 }
 
+export interface LiveGpuSample {
+  name: string;
+  currentCoreClockMhz: number | null;
+  currentMemClockMhz: number | null;
+  temperatureC: number | null;
+}
+
+export interface LiveTelemetrySnapshot {
+  sampledAt: string;
+  cpuAverageMhz: number;
+  cpuPeakMhz: number;
+  coreClocksMhz: number[];
+  gpus: LiveGpuSample[];
+}
+
 export interface ActionResult {
   success: boolean;
   dryRun: boolean;
   message: string;
   details: string[];
+  errors: string[];
   backupId: string | null;
   requiresReboot: boolean;
   requiresAdmin: boolean;
+  previousHz: number | null;
 }
 
 export interface RegistryBackupEntry {

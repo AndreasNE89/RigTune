@@ -397,6 +397,7 @@ mod tests {
                     configured_clock_speed: Some(6000),
                     smbios_memory_type: Some(34),
                     device_locator: Some("DIMM_A2".into()),
+                    bank_label: Some("P0 CHANNEL A".into()),
                 },
                 RawDimm {
                     manufacturer: Some("Kingston".into()),
@@ -406,6 +407,7 @@ mod tests {
                     configured_clock_speed: Some(6000),
                     smbios_memory_type: Some(34),
                     device_locator: Some("DIMM_B2".into()),
+                    bank_label: Some("P0 CHANNEL B".into()),
                 },
             ],
             "ASUS",

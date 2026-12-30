@@ -160,6 +160,11 @@ fn classify_driver_category(class: &str, device_name: &str, provider: &str) -> O
     if n.contains("WAN MINIPORT")
         || n.contains("KERNEL DEBUG")
         || n.contains("VIRTUAL ADAPTER")
+        || n.contains("VIRTUAL AUDIO")
+        || n.contains("STREAMING AUDIO")
+        || n.contains("HANDS-FREE AUDIO")
+        || n.contains("STEAM STREAMING")
+        || n.contains("OCULUS VIRTUAL")
         || n.contains("LOOPBACK")
         || n.contains("REMOTE NDIS")
         || n.contains("MICROSOFT WI-FI DIRECT")
@@ -667,6 +672,26 @@ fn split_multi_space(line: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_out_virtual_streaming_audio_pseudo_devices() {
+        assert_eq!(
+            classify_driver_category("MEDIA", "AMD Streaming Audio Device", "AMD"),
+            None
+        );
+        assert_eq!(
+            classify_driver_category(
+                "MEDIA",
+                "NVIDIA Virtual Audio Device (Wave Extensible) (WDM)",
+                "NVIDIA"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_driver_category("MEDIA", "Realtek USB Audio", "Realtek"),
+            Some("Audio")
+        );
+    }
 
     #[test]
     fn resolves_asus_support_url() {

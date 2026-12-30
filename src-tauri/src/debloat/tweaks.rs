@@ -27,6 +27,7 @@ pub struct TweakDefinition {
     pub risk: RiskLevel,
     pub requires_admin: bool,
     pub requires_reboot: bool,
+    pub requires_explorer_restart: bool,
     pub target_state_label: &'static str,
     pub default_state_label: &'static str,
     pub presets: &'static [&'static str],
@@ -43,6 +44,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Disabled (Private)",
             default_state_label: "Enabled",
             presets: &["recommended", "privacy", "gaming"],
@@ -62,6 +64,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: true,
             target_state_label: "Local Search Only",
             default_state_label: "Bing Web Results Active",
             presets: &["recommended", "privacy", "gaming"],
@@ -81,6 +84,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Clean Start & No Promoted Apps",
             default_state_label: "Promoted Content Active",
             presets: &["recommended", "privacy"],
@@ -123,6 +127,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Clean Lock Screen",
             default_state_label: "Tips Enabled",
             presets: &["recommended", "privacy"],
@@ -142,6 +147,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Silenced",
             default_state_label: "Active",
             presets: &["recommended", "privacy"],
@@ -164,21 +170,22 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
         },
         TweakDefinition {
             id: "disable_widgets_taskbar",
-            name: "Hide Taskbar Widgets / News Feed",
+            name: "Disable Windows Widgets / News Feed Policy",
             category: "Debloat",
-            description: "Removes the MSN News/Widgets icon from the taskbar and cuts background WebView widget churn.",
+            description: "Uses Microsoft's official Dsh policy key (avoids Windows 11 UCPD.sys kernel blocks on TaskbarDa) to disable Widgets and MSN background churn.",
             risk: RiskLevel::Safe,
-            requires_admin: false,
+            requires_admin: true,
             requires_reboot: false,
-            target_state_label: "Hidden",
-            default_state_label: "Shown",
-            presets: &["recommended", "gaming"],
+            requires_explorer_restart: true,
+            target_state_label: "Disabled",
+            default_state_label: "Enabled",
+            presets: &["privacy"],
             ops: &[RegOperation {
-                hive: "HKCU",
-                subkey: r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
-                value_name: "TaskbarDa",
+                hive: "HKLM",
+                subkey: r"SOFTWARE\Policies\Microsoft\Dsh",
+                value_name: "AllowNewsAndInterests",
                 apply_val: RegTargetVal::Dword(0),
-                revert_val: Some(RegTargetVal::Dword(1)),
+                revert_val: None,
             }],
         },
         TweakDefinition {
@@ -189,6 +196,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: true,
             target_state_label: "Hidden",
             default_state_label: "Shown",
             presets: &["privacy"],
@@ -208,6 +216,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Enabled",
             default_state_label: "Disabled",
             presets: &["recommended", "gaming"],
@@ -227,6 +236,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: true,
             target_state_label: "50ms (Snappy)",
             default_state_label: "400ms (Default)",
             presets: &["gaming"],
@@ -242,10 +252,11 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             id: "disable_mouse_acceleration",
             name: "Disable Mouse Acceleration (Raw 1:1 Aim)",
             category: "Performance",
-            description: "Disables Windows 'Enhance pointer precision' so cursor/aim movement stays 1:1 linear.",
+            description: "Disables Windows 'Enhance pointer precision' immediately via Win32 SystemParametersInfoW + Registry so cursor/aim stays 1:1 linear.",
             risk: RiskLevel::Safe,
             requires_admin: false,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Raw 1:1 Linear",
             default_state_label: "Acceleration Active",
             presets: &["gaming"],
@@ -281,6 +292,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Moderate,
             requires_admin: true,
             requires_reboot: true,
+            requires_explorer_restart: false,
             target_state_label: "Enabled (HwSchMode=2)",
             default_state_label: "Disabled",
             presets: &["gaming"],
@@ -300,6 +312,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Moderate,
             requires_admin: true,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Disabled",
             default_state_label: "Active",
             presets: &["privacy"],
@@ -328,6 +341,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Moderate,
             requires_admin: true,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Minimal (AllowTelemetry=0)",
             default_state_label: "Full / Standard",
             presets: &["privacy"],
@@ -347,6 +361,7 @@ pub fn tweak_catalog() -> &'static [TweakDefinition] {
             risk: RiskLevel::Moderate,
             requires_admin: true,
             requires_reboot: false,
+            requires_explorer_restart: false,
             target_state_label: "Blocked",
             default_state_label: "Allowed",
             presets: &["privacy"],
@@ -373,6 +388,22 @@ fn format_technical_preview(def: &TweakDefinition) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(windows)]
+fn is_widgets_already_hidden_in_user_shell() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced")
+        .ok()
+        .and_then(|k| k.get_value::<u32, _>("TaskbarDa").ok())
+        .is_some_and(|v| v == 0)
+}
+
+#[cfg(not(windows))]
+fn is_widgets_already_hidden_in_user_shell() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -410,12 +441,43 @@ fn is_op_applied(_op: &RegOperation) -> bool {
     false
 }
 
+fn is_tweak_applied(def: &TweakDefinition) -> bool {
+    if def.id == "disable_widgets_taskbar" && is_widgets_already_hidden_in_user_shell() {
+        return true;
+    }
+    def.ops.iter().all(is_op_applied)
+}
+
+/// Immediately apply mouse acceleration change to live Windows session via Win32 SystemParametersInfoW(SPI_SETMOUSE).
+#[cfg(windows)]
+fn apply_live_mouse_accel(disable_accel: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETMOUSE,
+    };
+    let mut params: [i32; 3] = if disable_accel {
+        [0, 0, 0]
+    } else {
+        [6, 10, 1]
+    };
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_SETMOUSE,
+            0,
+            Some(params.as_mut_ptr() as *mut _),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_live_mouse_accel(_disable_accel: bool) {}
+
 /// Inspect live Windows state for every tweak in the catalog.
 pub fn scan_tweaks() -> Vec<TweakStatus> {
     tweak_catalog()
         .iter()
         .map(|def| {
-            let applied = def.ops.iter().all(is_op_applied);
+            let applied = is_tweak_applied(def);
             TweakStatus {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
@@ -423,6 +485,8 @@ pub fn scan_tweaks() -> Vec<TweakStatus> {
                 description: def.description.to_string(),
                 risk: def.risk,
                 requires_admin: def.requires_admin,
+                requires_reboot: def.requires_reboot,
+                requires_explorer_restart: def.requires_explorer_restart,
                 is_applied: applied,
                 current_state_label: if applied {
                     def.target_state_label.to_string()
@@ -438,7 +502,8 @@ pub fn scan_tweaks() -> Vec<TweakStatus> {
         .collect()
 }
 
-/// Apply or revert one or more tweaks, creating an automatic JSON backup snapshot before any real registry write.
+/// Apply or revert one or more tweaks, skipping already-optimal no-op writes and
+/// creating an automatic JSON backup snapshot before any real registry write.
 pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> ActionResult {
     let catalog = tweak_catalog();
     let selected: Vec<&TweakDefinition> = catalog
@@ -452,35 +517,70 @@ pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> Actio
             dry_run,
             message: "No matching tweaks selected.".to_string(),
             details: vec![],
+            errors: vec!["No matching tweak IDs provided.".to_string()],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
-    let needs_admin = selected.iter().any(|d| d.requires_admin);
+    // Filter out tweaks that are ALREADY applied when applying (avoids redundant writes & UCPD/ACL friction!)
+    let mut actionable: Vec<&TweakDefinition> = Vec::new();
+    let mut details: Vec<String> = Vec::new();
+
+    for def in &selected {
+        if apply && is_tweak_applied(def) {
+            details.push(format!("Already optimal (skipped): {}", def.name));
+        } else {
+            actionable.push(*def);
+        }
+    }
+
+    if actionable.is_empty() {
+        let msg = format!(
+            "All {} selected tweak(s) are already in optimal state — no changes needed.",
+            selected.len()
+        );
+        return ActionResult {
+            success: true,
+            dry_run,
+            message: msg,
+            details,
+            errors: vec![],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+            previous_hz: None,
+        };
+    }
+
+    let needs_admin = actionable.iter().any(|d| d.requires_admin);
     if needs_admin && !dry_run && !is_process_elevated() {
-        let admin_names: Vec<&str> = selected
+        let admin_names: Vec<&str> = actionable
             .iter()
             .filter(|d| d.requires_admin)
             .map(|d| d.name)
             .collect();
+        let msg = format!(
+            "Administrator privileges required for: {}. Relaunch as Admin to apply HKLM tweaks.",
+            admin_names.join(", ")
+        );
         return ActionResult {
             success: false,
             dry_run,
-            message: format!(
-                "Administrator privileges required for: {}. Relaunch as Admin or unselect HKLM tweaks.",
-                admin_names.join(", ")
-            ),
-            details: vec![],
+            message: msg.clone(),
+            details,
+            errors: vec![msg],
             backup_id: None,
             requires_reboot: false,
             requires_admin: true,
+            previous_hz: None,
         };
     }
 
     let mut backup_entries = Vec::new();
-    for def in &selected {
+    for def in &actionable {
         for op in def.ops {
             backup_entries.push(capture_registry_entry(op.hive, op.subkey, op.value_name));
         }
@@ -489,17 +589,17 @@ pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> Actio
     let mut backup_id = None;
     if !dry_run {
         let id = format!("snap-{}", Utc::now().format("%Y%m%d-%H%M%S"));
-        let label = if selected.len() == 1 {
+        let label = if actionable.len() == 1 {
             format!(
                 "{}: {}",
                 if apply { "Apply" } else { "Revert" },
-                selected[0].name
+                actionable[0].name
             )
         } else {
             format!(
                 "{} {} tweaks",
                 if apply { "Apply" } else { "Revert" },
-                selected.len()
+                actionable.len()
             )
         };
         let snap = BackupSnapshot {
@@ -508,22 +608,33 @@ pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> Actio
             label,
             registry_entries: backup_entries,
             previous_power_plan_guid: None,
-            tweak_ids: selected.iter().map(|d| d.id.to_string()).collect(),
+            tweak_ids: actionable.iter().map(|d| d.id.to_string()).collect(),
         };
         if save_backup_snapshot(&snap).is_ok() {
             backup_id = Some(id);
         }
     }
 
-    let mut details = Vec::new();
     let mut errors = Vec::new();
     let mut requires_reboot = false;
+    let mut needs_explorer = false;
 
-    for def in &selected {
+    for def in &actionable {
         if def.requires_reboot {
             requires_reboot = true;
         }
+        if def.requires_explorer_restart {
+            needs_explorer = true;
+        }
+        let mut def_ok = true;
         for op in def.ops {
+            if apply && is_op_applied(op) {
+                details.push(format!(
+                    "Already optimal (skipped): {}\\{}\\{}",
+                    op.hive, op.subkey, op.value_name
+                ));
+                continue;
+            }
             if dry_run {
                 let verb = if apply { "Set" } else { "Revert" };
                 details.push(format!(
@@ -533,23 +644,43 @@ pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> Actio
             } else {
                 match write_reg_op(op, apply) {
                     Ok(msg) => details.push(msg),
-                    Err(e) => errors.push(e),
+                    Err(e) => {
+                        def_ok = false;
+                        errors.push(e);
+                    }
                 }
             }
         }
+        if !dry_run && def_ok && def.id == "disable_mouse_acceleration" {
+            apply_live_mouse_accel(apply);
+            details.push("Broadcast live mouse acceleration change via Win32 SPI_SETMOUSE.".to_string());
+        }
+    }
+
+    if needs_explorer && !dry_run && errors.is_empty() {
+        details.push("Note: Restart File Explorer (or sign out/in) for taskbar/Start changes to appear visually.".to_string());
     }
 
     let success = errors.is_empty();
     let verb = if apply { "Applied" } else { "Reverted" };
     let message = if success {
         if dry_run {
-            format!("[Dry Run] Simulated {} {} tweak(s) — no system changes made.", verb.to_lowercase(), selected.len())
+            format!(
+                "[Dry Run] Simulated {} {} tweak(s) — no system changes made.",
+                verb.to_lowercase(),
+                actionable.len()
+            )
         } else {
-            format!("{verb} {} tweak(s) safely with automatic rollback backup.", selected.len())
+            format!(
+                "{verb} {} tweak(s) safely with automatic rollback backup.",
+                actionable.len()
+            )
         }
     } else {
-        details.extend(errors);
-        format!("{verb} with errors — check details.")
+        format!(
+            "{verb} with {} error(s) — see highlighted error details below.",
+            errors.len()
+        )
     };
 
     append_audit_log(
@@ -565,9 +696,11 @@ pub fn execute_tweaks(tweak_ids: &[String], apply: bool, dry_run: bool) -> Actio
         dry_run,
         message,
         details,
+        errors,
         backup_id,
         requires_reboot,
         requires_admin: false,
+        previous_hz: None,
     }
 }
 
@@ -593,7 +726,7 @@ fn write_reg_op(op: &RegOperation, apply: bool) -> Result<String, String> {
                 .create_subkey(op.subkey)
                 .map_err(|e| format!("Cannot create/open {}\\{}: {e}", op.hive, op.subkey))?;
             key.set_value(op.value_name, v)
-                .map_err(|e| format!("Failed writing {}\\{}: {e}", op.subkey, op.value_name))?;
+                .map_err(|e| format!("Failed writing {}\\{}\\{}: {e}", op.hive, op.subkey, op.value_name))?;
             Ok(format!(
                 "Set {}\\{}\\{} = {v}",
                 op.hive, op.subkey, op.value_name
@@ -604,7 +737,7 @@ fn write_reg_op(op: &RegOperation, apply: bool) -> Result<String, String> {
                 .create_subkey(op.subkey)
                 .map_err(|e| format!("Cannot create/open {}\\{}: {e}", op.hive, op.subkey))?;
             key.set_value(op.value_name, s)
-                .map_err(|e| format!("Failed writing {}\\{}: {e}", op.subkey, op.value_name))?;
+                .map_err(|e| format!("Failed writing {}\\{}\\{}: {e}", op.hive, op.subkey, op.value_name))?;
             Ok(format!(
                 "Set {}\\{}\\{} = \"{s}\"",
                 op.hive, op.subkey, op.value_name
@@ -637,12 +770,19 @@ mod tests {
         for t in tweak_catalog() {
             assert!(ids.insert(t.id), "Duplicate tweak id: {}", t.id);
             assert!(!t.ops.is_empty(), "Tweak {} has no operations", t.id);
+            // Verify we never write to UCPD-blocked TaskbarDa
+            for op in t.ops {
+                assert_ne!(
+                    op.value_name, "TaskbarDa",
+                    "TaskbarDa is blocked by Windows 11 UCPD.sys; use AllowNewsAndInterests policy"
+                );
+            }
         }
     }
 
     #[test]
     fn dry_run_does_not_mutate_registry() {
-        let res = execute_tweaks(&["disable_advertising_id".into()], true, true);
+        let res = execute_tweaks(&["disable_start_recommendations".into()], true, true);
         assert!(res.success);
         assert!(res.dry_run);
         assert!(res.backup_id.is_none());

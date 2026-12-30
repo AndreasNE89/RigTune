@@ -140,12 +140,20 @@ pub fn enumerate_displays() -> Vec<DisplayReport> {
 
 /// Apply a verified refresh rate on a Windows display using ChangeDisplaySettingsExW
 /// after testing validity with CDS_TEST first.
+/// When `persist` is false, applies temporarily (flags = 0) so the UI can run a 15-second
+/// "Keep Changes / Auto-Revert" safety confirmation before committing with CDS_UPDATEREGISTRY.
+/// Returns `(message, previous_hz)`.
 #[cfg(windows)]
-pub fn apply_display_refresh_rate(device_name: &str, target_hz: u32, dry_run: bool) -> Result<String, String> {
+pub fn apply_display_refresh_rate(
+    device_name: &str,
+    target_hz: u32,
+    persist: bool,
+    dry_run: bool,
+) -> Result<(String, u32), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
-        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_UPDATEREGISTRY, DEVMODEW,
-        DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS,
+        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY,
+        DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS,
     };
 
     let dev_name_w: Vec<u16> = device_name.encode_utf16().chain(Some(0)).collect();
@@ -188,18 +196,27 @@ pub fn apply_display_refresh_rate(device_name: &str, target_hz: u32, dry_run: bo
     }
 
     if dry_run {
-        return Ok(format!(
-            "[Dry Run] Verified {} supports {}Hz (currently {}Hz) via Win32 CDS_TEST.",
-            device_name, target_hz, previous_hz
+        return Ok((
+            format!(
+                "[Dry Run] Verified {} supports {}Hz (currently {}Hz) via Win32 CDS_TEST.",
+                device_name, target_hz, previous_hz
+            ),
+            previous_hz,
         ));
     }
+
+    let flags = if persist {
+        CDS_UPDATEREGISTRY
+    } else {
+        CDS_TYPE(0)
+    };
 
     let apply_res = unsafe {
         ChangeDisplaySettingsExW(
             PCWSTR(dev_name_w.as_ptr()),
             Some(&mode),
             None,
-            CDS_UPDATEREGISTRY,
+            flags,
             None,
         )
     };
@@ -211,14 +228,25 @@ pub fn apply_display_refresh_rate(device_name: &str, target_hz: u32, dry_run: bo
         ));
     }
 
-    Ok(format!(
-        "Updated {} from {}Hz to {}Hz.",
-        device_name, previous_hz, target_hz
-    ))
+    let msg = if persist {
+        format!("Saved {} at {}Hz to Windows registry.", device_name, target_hz)
+    } else {
+        format!(
+            "Temporarily switched {} from {}Hz to {}Hz — confirm within 15s to keep.",
+            device_name, previous_hz, target_hz
+        )
+    };
+
+    Ok((msg, previous_hz))
 }
 
 #[cfg(not(windows))]
-pub fn apply_display_refresh_rate(device_name: &str, target_hz: u32, _dry_run: bool) -> Result<String, String> {
+pub fn apply_display_refresh_rate(
+    device_name: &str,
+    target_hz: u32,
+    _persist: bool,
+    _dry_run: bool,
+) -> Result<(String, u32), String> {
     Err(format!(
         "Cannot set {} to {}Hz on non-Windows host.",
         device_name, target_hz

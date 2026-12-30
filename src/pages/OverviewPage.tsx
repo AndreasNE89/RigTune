@@ -1,16 +1,5 @@
 import React from "react";
-import {
-  ArrowRight,
-  Cpu,
-  Eye,
-  Gauge,
-  HardDrive,
-  MemoryStick,
-  Monitor,
-  ShieldCheck,
-  Sparkles,
-  Wrench,
-} from "lucide-react";
+import { ArrowRight, CheckCircle2, Eye } from "lucide-react";
 import { ScoreGauge } from "@/components/ScoreGauge";
 import { SeverityBadge } from "@/components/StatusBadge";
 import { formatGhz, formatVramGb, scoreColorClass } from "@/lib/api";
@@ -19,6 +8,7 @@ import type { NavTab, Recommendation, SystemScanReport } from "@/types/system";
 interface OverviewPageProps {
   report: SystemScanReport;
   busyActionId: string | null;
+  isMutating: boolean;
   onExecuteRecommendation: (rec: Recommendation) => void;
   onInspectCommand: (title: string, command: string) => void;
   onNavigate: (tab: NavTab) => void;
@@ -28,6 +18,7 @@ interface OverviewPageProps {
 export const OverviewPage: React.FC<OverviewPageProps> = ({
   report,
   busyActionId,
+  isMutating,
   onExecuteRecommendation,
   onInspectCommand,
   onNavigate,
@@ -38,9 +29,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   const subScores = [
     { label: "Frequencies", value: report.scores.frequencies, tab: "hardware" as NavTab },
-    { label: "Drivers & BIOS", value: report.scores.drivers, tab: "drivers" as NavTab },
-    { label: "Debloat & Privacy", value: report.scores.debloat, tab: "debloat" as NavTab },
-    { label: "System & Storage", value: report.scores.system, tab: "hardware" as NavTab },
+    { label: "Drivers", value: report.scores.drivers, tab: "drivers" as NavTab },
+    { label: "Debloat", value: report.scores.debloat, tab: "debloat" as NavTab },
+    { label: "Storage", value: report.scores.system, tab: "hardware" as NavTab },
   ];
 
   const xmpLabel =
@@ -48,288 +39,177 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       ? "EXPO / XMP"
       : report.memory.xmpExpoStatus === "inactive"
         ? "XMP Off"
-        : report.memory.xmpExpoStatus === "jedecNative"
-          ? "JEDEC"
-          : "Unknown";
+        : "JEDEC";
 
   return (
     <div className="space-y-6">
-      {/* Hero Score & Sub-scores */}
-      <section className="glass-card rounded-2xl p-6">
-        <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
-          <div className="flex flex-col items-center lg:col-span-3">
-            <ScoreGauge score={report.scores.overall} size={164} label="Rig Score" />
+      {/* Clean Hero Summary */}
+      <section className="surface-card flex flex-col gap-6 rounded-2xl p-6 sm:flex-row sm:items-center">
+        <ScoreGauge score={report.scores.overall} size={108} />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h1 className="truncate text-lg font-semibold tracking-tight text-white">
+              {report.motherboard.product !== "Unknown Board"
+                ? `${report.motherboard.biosGuideBrand} ${report.motherboard.product}`
+                : report.osName}
+            </h1>
+            <span className="text-xs text-slate-400">
+              {report.recommendations.length === 0
+                ? "All checks optimal"
+                : `${report.recommendations.length} optimization${report.recommendations.length === 1 ? "" : "s"} available`}
+            </span>
           </div>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {report.osName} · {report.osBuild} · BIOS{" "}
+            <span className="font-mono-num text-slate-400">{report.motherboard.biosVersion}</span>
+          </p>
 
-          <div className="space-y-4 lg:col-span-9">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-300">
-                  <Sparkles className="h-3 w-3" />
-                  Live Hardware &amp; Windows Audit
+          <div className="mt-5 grid grid-cols-4 divide-x divide-white/8">
+            {subScores.map((s, idx) => (
+              <button
+                key={s.label}
+                onClick={() => onNavigate(s.tab)}
+                className={`group text-left transition ${idx > 0 ? "pl-4" : ""} pr-2`}
+              >
+                <div className="text-[11px] text-slate-500 group-hover:text-slate-300">
+                  {s.label}
                 </div>
-                <h1 className="mt-2 text-2xl font-bold tracking-tight text-white">
-                  {report.motherboard.product !== "Unknown Board"
-                    ? `${report.motherboard.biosGuideBrand} ${report.motherboard.product}`
-                    : report.osName}
-                </h1>
-                <p className="mt-0.5 text-sm text-slate-400">
-                  {report.osName} &middot; {report.osBuild} &middot; BIOS{" "}
-                  <span className="font-mono-num text-slate-300">{report.motherboard.biosVersion}</span>
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5">
-                  <strong className="font-mono-num text-white">{report.recommendations.length}</strong>{" "}
-                  tuning item{report.recommendations.length === 1 ? "" : "s"}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {subScores.map((s) => (
-                <button
-                  key={s.label}
-                  onClick={() => onNavigate(s.tab)}
-                  className="group rounded-xl border border-white/8 bg-white/[0.025] p-3.5 text-left transition hover:border-cyan-500/30 hover:bg-white/[0.045]"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-medium text-slate-400">{s.label}</span>
-                    <span className={`font-mono-num shrink-0 text-sm font-bold ${scoreColorClass(s.value)}`}>
-                      {s.value}
-                    </span>
-                  </div>
-                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full transition-all duration-500"
-                      style={{
-                        width: `${s.value}%`,
-                        backgroundColor:
-                          s.value >= 90
-                            ? "#10B981"
-                            : s.value >= 75
-                              ? "#22D3EE"
-                              : s.value >= 55
-                                ? "#F59E0B"
-                                : "#F43F5E",
-                      }}
-                    />
-                  </div>
-                </button>
-              ))}
-            </div>
+                <div className={`font-mono-num mt-0.5 text-lg font-semibold ${scoreColorClass(s.value)}`}>
+                  {s.value}
+                </div>
+              </button>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Hardware Telemetry Strip */}
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {/* CPU Tile */}
-        <div
+      {/* 4 Clean Hardware Tiles */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <button
           onClick={() => onNavigate("hardware")}
-          className="glass-card glass-card-hover cursor-pointer rounded-2xl p-4"
+          className="surface-card-interactive rounded-xl p-4 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-400">
-              <Cpu className="h-4 w-4 shrink-0 text-cyan-400" />
-              <span className="truncate">Processor</span>
-            </div>
+            <span className="text-xs text-slate-400">CPU</span>
             <SeverityBadge severity={report.cpu.status} />
           </div>
-          <p className="mt-2.5 truncate text-sm font-semibold text-white" title={report.cpu.name}>
-            {report.cpu.name}
+          <div className="font-mono-num mt-2 text-xl font-semibold text-white">
+            {formatGhz(report.cpu.liveAverageMhz)}
+          </div>
+          <p className="mt-1 truncate text-[11px] text-slate-500" title={report.cpu.name}>
+            {report.cpu.activePowerPlanName} · {report.cpu.physicalCores}C/{report.cpu.logicalProcessors}T
           </p>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono-num text-xl font-bold text-cyan-300">
-              {formatGhz(report.cpu.liveAverageMhz)}
-            </span>
-            <span className="font-mono-num text-xs text-slate-400">
-              peak {formatGhz(report.cpu.livePeakMhz)}
-            </span>
-          </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span>{report.cpu.physicalCores}C / {report.cpu.logicalProcessors}T</span>
-            <span className="truncate max-w-[130px]">{report.cpu.activePowerPlanName}</span>
-          </div>
-        </div>
+        </button>
 
-        {/* RAM Tile */}
-        <div
+        <button
           onClick={() =>
             report.memory.xmpExpoStatus === "inactive" ? onOpenBiosGuide() : onNavigate("hardware")
           }
-          className="glass-card glass-card-hover cursor-pointer rounded-2xl p-4"
+          className="surface-card-interactive rounded-xl p-4 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-400">
-              <MemoryStick className="h-4 w-4 shrink-0 text-emerald-400" />
-              <span className="truncate">Memory</span>
-            </div>
+            <span className="text-xs text-slate-400">Memory</span>
             <SeverityBadge severity={report.memory.status} label={xmpLabel} />
           </div>
-          <p className="mt-2.5 text-sm font-semibold text-white">
-            {report.memory.totalGb} GB {report.memory.ddrGeneration} &middot; {report.memory.dimmCount} DIMM{report.memory.dimmCount === 1 ? "" : "s"}
+          <div className="font-mono-num mt-2 text-xl font-semibold text-white">
+            {report.memory.configuredSpeedMt}{" "}
+            <span className="text-xs font-normal text-slate-500">MT/s</span>
+          </div>
+          <p className="mt-1 truncate text-[11px] text-slate-500">
+            {report.memory.totalGb} GB {report.memory.ddrGeneration} · Rated {report.memory.estimatedRatedSpeedMt}
           </p>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono-num text-xl font-bold text-white">
-              {report.memory.configuredSpeedMt} <span className="text-xs font-normal text-slate-400">MT/s</span>
-            </span>
-            <span className="font-mono-num text-xs text-slate-400">
-              / {report.memory.estimatedRatedSpeedMt} rated
-            </span>
-          </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span>
-              {report.memory.channelMode === "dualChannel"
-                ? "Dual Channel"
-                : report.memory.channelMode === "singleChannel"
-                  ? "Single Channel"
-                  : "Multi Channel"}
-            </span>
-            <span className="text-cyan-400">BIOS Guide &rarr;</span>
-          </div>
-        </div>
+        </button>
 
-        {/* GPU Tile */}
-        <div
+        <button
           onClick={() => onNavigate("hardware")}
-          className="glass-card glass-card-hover cursor-pointer rounded-2xl p-4"
+          className="surface-card-interactive rounded-xl p-4 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-400">
-              <Gauge className="h-4 w-4 shrink-0 text-violet-400" />
-              <span className="truncate">Graphics</span>
-            </div>
+            <span className="text-xs text-slate-400">Graphics</span>
             <SeverityBadge severity={primaryGpu?.status ?? "info"} />
           </div>
-          <p className="mt-2.5 truncate text-sm font-semibold text-white" title={primaryGpu?.name}>
-            {primaryGpu?.name ?? "No GPU Detected"}
+          <div className="font-mono-num mt-2 text-xl font-semibold text-white">
+            {primaryGpu ? formatVramGb(primaryGpu.vramMb) : "—"}
+          </div>
+          <p className="font-mono-num mt-1 truncate text-[11px] text-slate-500" title={primaryGpu?.name}>
+            {primaryGpu?.pcieCurrentGen && primaryGpu?.pcieCurrentWidth
+              ? `PCIe ${primaryGpu.pcieCurrentGen}.0 x${primaryGpu.pcieCurrentWidth}${primaryGpu.pcieMaxWidth ? `/${primaryGpu.pcieMaxWidth}` : ""}`
+              : primaryGpu?.name ?? "No GPU"}{" "}
+            · {primaryGpu?.driverVersionFriendly ?? "—"}
           </p>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono-num text-xl font-bold text-white">
-              {primaryGpu ? formatVramGb(primaryGpu.vramMb) : "—"}
-            </span>
-            <span className="font-mono-num text-xs text-slate-400">
-              Driver {primaryGpu?.driverVersionFriendly ?? "—"}
-            </span>
-          </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="font-mono-num">
-              {primaryGpu?.pcieCurrentGen && primaryGpu?.pcieCurrentWidth
-                ? `PCIe ${primaryGpu.pcieCurrentGen}.0 x${primaryGpu.pcieCurrentWidth}${primaryGpu.pcieMaxWidth ? `/x${primaryGpu.pcieMaxWidth}` : ""}`
-                : "PCIe N/A"}
-            </span>
-            {primaryGpu?.temperatureC != null && (
-              <span className="font-mono-num">{primaryGpu.temperatureC.toFixed(0)}&deg;C</span>
-            )}
-          </div>
-        </div>
+        </button>
 
-        {/* Display & Storage Tile */}
-        <div
+        <button
           onClick={() => onNavigate("hardware")}
-          className="glass-card glass-card-hover cursor-pointer rounded-2xl p-4"
+          className="surface-card-interactive rounded-xl p-4 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-400">
-              <Monitor className="h-4 w-4 shrink-0 text-amber-400" />
-              <span className="truncate">Display</span>
-            </div>
+            <span className="text-xs text-slate-400">Display</span>
             <SeverityBadge severity={primaryDisplay?.status ?? "optimal"} />
           </div>
-          <p className="mt-2.5 truncate text-sm font-semibold text-white" title={primaryDisplay?.friendlyName}>
-            {primaryDisplay ? `${primaryDisplay.width}×${primaryDisplay.height}` : "Display"}
+          <div className="font-mono-num mt-2 text-xl font-semibold text-white">
+            {primaryDisplay ? `${primaryDisplay.currentHz} Hz` : "—"}
+          </div>
+          <p className="font-mono-num mt-1 truncate text-[11px] text-slate-500">
+            {primaryDisplay
+              ? `${primaryDisplay.width}×${primaryDisplay.height} · Max ${primaryDisplay.maxSupportedHz}Hz`
+              : "No active display"}
           </p>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono-num text-xl font-bold text-white">
-              {primaryDisplay ? `${primaryDisplay.currentHz} Hz` : "—"}
-            </span>
-            <span className="font-mono-num text-xs text-slate-400">
-              {primaryDisplay ? `/ ${primaryDisplay.maxSupportedHz} Hz max` : ""}
-            </span>
-          </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="flex items-center gap-1">
-              <HardDrive className="h-3 w-3" />
-              {report.storage.drives.length} drive{report.storage.drives.length === 1 ? "" : "s"}
-            </span>
-            <span>
-              TRIM: {report.storage.trimNtfsEnabled === true ? "ON" : report.storage.trimNtfsEnabled === false ? "OFF" : "N/A"}
-            </span>
-          </div>
-        </div>
+        </button>
       </section>
 
-      {/* Guided Path to 100% */}
-      <section className="glass-card rounded-2xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-300">
-              <Wrench className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">Guided Path to Optimal Performance</h2>
-              <p className="text-xs text-slate-400">
-                Ranked highest-impact hardware frequency, driver, and debloat actions detected on your PC
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() => onNavigate("safety")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-cyan-500/30 hover:text-white"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Backups &amp; Dry-Run
-          </button>
+      {/* Clean Action Queue */}
+      <section className="surface-card overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-white/6 px-5 py-3.5">
+          <h2 className="text-sm font-medium text-white">Recommended Optimizations</h2>
+          <span className="text-xs text-slate-500">
+            Sorted by performance &amp; stability impact
+          </span>
         </div>
 
         {report.recommendations.length === 0 ? (
-          <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-emerald-500/20 bg-emerald-500/5 py-10 text-center">
-            <ShieldCheck className="h-10 w-10 text-emerald-400" />
-            <h3 className="mt-3 text-base font-semibold text-white">Your PC is fully tuned!</h3>
-            <p className="mt-1 max-w-md text-xs text-slate-400">
-              Hardware clocks, RAM XMP/EXPO, display refresh rate, drivers, and safe debloat checks all look optimal.
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <CheckCircle2 className="h-7 w-7 text-emerald-400" />
+            <p className="mt-2 text-sm font-medium text-white">Everything looks optimal</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Frequencies, drivers, storage, and safe debloat checks are clean.
             </p>
           </div>
         ) : (
-          <div className="mt-4 space-y-3">
+          <div className="divide-y divide-white/6">
             {report.recommendations.map((rec) => {
               const isBusy = busyActionId === rec.id;
               return (
                 <div
                   key={rec.id}
-                  className="flex flex-col justify-between gap-4 rounded-xl border border-white/8 bg-white/[0.02] p-4 transition hover:border-white/15 md:flex-row md:items-center"
+                  className="flex flex-col justify-between gap-4 px-5 py-4 transition hover:bg-white/[0.02] md:flex-row md:items-center"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SeverityBadge severity={rec.severity} />
-                      <span className="rounded-md bg-white/5 px-2 py-0.5 text-[11px] font-medium text-slate-300">
-                        {rec.subsystem}
-                      </span>
-                      <span className="text-[11px] font-medium text-cyan-300">{rec.impactLabel}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <SeverityBadge severity={rec.severity} label={rec.subsystem} />
+                      <span className="text-[11px] text-slate-500">{rec.impactLabel}</span>
                       {rec.requiresAdmin && (
-                        <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                          Admin
-                        </span>
+                        <span className="text-[11px] text-amber-400/90">Admin</span>
                       )}
                     </div>
-                    <h3 className="text-sm font-semibold text-white">{rec.title}</h3>
-                    <p className="text-xs leading-relaxed text-slate-400">{rec.detail}</p>
+                    <h3 className="mt-1 text-sm font-medium text-white">{rec.title}</h3>
+                    <p className="mt-0.5 text-xs text-slate-400">{rec.detail}</p>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       onClick={() => onInspectCommand(rec.title, rec.previewCommand)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
-                      title="Inspect exact system action before running"
+                      className="rounded-lg p-2 text-slate-400 transition hover:bg-white/8 hover:text-white"
+                      title="Inspect exact command"
+                      aria-label={`Inspect ${rec.title}`}
                     >
-                      <Eye className="h-3.5 w-3.5" />
-                      Inspect
+                      <Eye className="h-4 w-4" />
                     </button>
                     <button
-                      disabled={isBusy}
+                      disabled={isMutating}
                       onClick={() => onExecuteRecommendation(rec)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-slate-200 disabled:opacity-40"
                     >
                       {isBusy ? "Working..." : rec.actionLabel}
                       <ArrowRight className="h-3.5 w-3.5" />

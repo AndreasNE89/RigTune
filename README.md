@@ -9,11 +9,11 @@ Built with **Tauri v2 (Rust)** + **React 19 + TypeScript + Tailwind CSS**, RigTu
 Most Windows "optimizers" either blindly break Windows services with opaque scripts or ignore the biggest real-world performance bottlenecks sitting right in front of users:
 
 1. **Hardware Frequency & Bandwidth Auditing (Live Win32/DXGI/SMBIOS/PCIe):**
-   - **RAM XMP / EXPO Verification:** Reads SMBIOS `ConfiguredClockSpeed` vs JEDEC speed *and* decodes real-world DIMM part numbers (Kingston Fury, Corsair Vengeance/Dominator, G.Skill Trident/Ripjaws/Flare, Crucial Pro, TeamGroup, Patriot, ADATA, Lexar) to catch RAM stuck at 2133/4800 MT/s — complete with a **motherboard-specific BIOS walkthrough** (ASUS, MSI, Gigabyte, ASRock, etc.).
-   - **CPU Clocks & Architecture-Aware Power Policy:** Samples live per-core frequencies via `CallNtPowerInformation(ProcessorInformation)`, flags AC Maximum Processor State `< 100%` (which disables Turbo/Precision Boost), and knows that **Dual-CCD AMD Ryzen X3D** CPUs (`7900X3D`, `7950X3D`, `9900X3D`, `9950X3D`) require the **Balanced** power plan + Game Mode + AMD 3D V-Cache Optimizer for proper CCD core parking.
+   - **RAM XMP / EXPO & Dual-Channel Slot Verification:** Reads SMBIOS `ConfiguredClockSpeed` vs JEDEC speed, verifies DIMM `BankLabel` channel placement (flagging same-channel mis-slotting), *and* decodes real-world DIMM part numbers (Kingston Fury, Corsair Vengeance/Dominator, G.Skill Trident/Ripjaws/Flare, Crucial Pro, TeamGroup, Patriot, ADATA, Lexar) — complete with a **motherboard-specific BIOS walkthrough** (ASUS, MSI, Gigabyte, ASRock, etc.).
+   - **Live CPPC Boost Clocks & Architecture-Aware Power Policy:** Computes real turbo/boost clocks from Windows Processor Performance Counters (`% Processor Performance` × base clock) with an optional 2-second live telemetry toggle, reads AC Min/Max Processor State via locale-independent Win32 Power APIs (`PowerGetActiveScheme` / `PowerReadACValueIndex`), and knows that **Dual-CCD AMD Ryzen X3D** CPUs (`7900X3D`, `7950X3D`, `9900X3D`, `9950X3D`) require the **Balanced** power plan + Game Mode + AMD 3D V-Cache Optimizer for proper CCD core parking.
    - **GPU Clocks, Real >4GB VRAM & PCIe Lane Matrix:** Queries **DXGI** for accurate dedicated VRAM, reads live NVIDIA clocks/temps when available, checks HAGS, and inspects **`DEVPKEY_PciDevice_*` PCIe negotiated link speed & lane width** to catch GPUs inadvertently running at `x8` or `x4` due to M.2 lane sharing or slot placement.
-   - **Display Refresh Rate Audit & 1-Click Fix:** Enumerates all Win32 display modes (`EnumDisplaySettingsW`) to flag 144Hz/165Hz/240Hz monitors stuck at 60Hz, and applies verified modes via `ChangeDisplaySettingsExW` (pre-validated with `CDS_TEST`).
-   - **Storage Health & SSD TRIM:** Checks NVMe/SATA bus type, health, firmware, low free-space SSD SLC cache degradation, and NTFS/ReFS TRIM (`DisableDeleteNotify`).
+   - **Display Refresh Rate Audit & 15-Second Safe Revert Confirmation:** Enumerates all Win32 display modes (`EnumDisplaySettingsW`) to flag 144Hz/165Hz/240Hz monitors stuck at 60Hz, applies verified modes temporarily first (`ChangeDisplaySettingsExW`), and automatically reverts after 15 seconds unless confirmed.
+   - **Storage Health, NVMe PCIe Lanes & SSD TRIM:** Checks NVMe/SATA bus type, NVMe PCIe Gen/Lane negotiation via native `CfgMgr32`, health, firmware, low free-space SSD SLC cache degradation, and NTFS/ReFS TRIM (`DisableDeleteNotify`).
 
 2. **Drivers & UEFI Firmware Center:**
    - Scans signed hardware drivers across GPU, Chipset, Network, Audio, Storage, Bluetooth, and BIOS/UEFI.
@@ -28,9 +28,11 @@ Most Windows "optimizers" either blindly break Windows services with opaque scri
 
 4. **Safety First:**
    - **Dry-Run Simulation Mode** previews every operation without modifying Windows.
-   - **Automatic JSON Rollback Snapshots** saved to `%LOCALAPPDATA%\RigTune\backups\` before every registry or power-plan change — with 1-click rollback.
+   - **Automatic JSON Rollback Snapshots** saved to `%LOCALAPPDATA%\RigTune\backups\` (with automatic writable fallback) before every registry or power-plan change — with 1-click rollback and path-traversal validation.
+   - **Strict WebView2 CSP** and **UCPD-safe Windows 11 policies** (uses official `HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests` instead of blocked `TaskbarDa` writes, and applies mouse acceleration changes immediately via `SystemParametersInfoW`).
    - **Native Windows System Restore Point** creation and Markdown/JSON report export.
    - **Zero UAC Nagging:** Full hardware & driver scanning runs as a Standard User; elevation is only requested for HKLM / system-wide changes.
+   - **Note on Release Signing:** Public GitHub Releases should be Authenticode-signed (e.g., via [SignPath Foundation](https://signpath.org/) for open-source projects) to avoid Windows SmartScreen warnings on unsigned binaries.
 
 ## Headless CLI Included
 

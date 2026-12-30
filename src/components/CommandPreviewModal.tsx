@@ -21,14 +21,12 @@ export const CommandPreviewModal: React.FC<CommandPreviewModalProps> = ({
       aria-modal="true"
       aria-label="Inspect Technical Action"
     >
-      <div className="glass-card w-full max-w-xl rounded-2xl p-6 text-slate-100 shadow-2xl">
-        <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-3">
+      <div className="surface-card w-full max-w-xl rounded-2xl p-6 text-slate-100 shadow-2xl">
+        <div className="flex items-start justify-between gap-4 border-b border-white/8 pb-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-cyan-300">
-              <Terminal className="h-4 w-4" />
-            </div>
+            <Terminal className="h-4 w-4 text-slate-400" />
             <div>
-              <h3 className="text-base font-semibold text-white">Exact System Action</h3>
+              <h3 className="text-sm font-semibold text-white">Exact System Action</h3>
               <p className="text-xs text-slate-400">{title}</p>
             </div>
           </div>
@@ -37,21 +35,21 @@ export const CommandPreviewModal: React.FC<CommandPreviewModalProps> = ({
             className="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
             aria-label="Close technical preview"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <pre className="font-mono-num mt-4 max-h-64 overflow-auto rounded-xl border border-white/10 bg-[#07090E] p-4 text-xs leading-relaxed text-cyan-200 whitespace-pre-wrap break-all">
+        <pre className="font-mono-num mt-4 max-h-64 overflow-auto rounded-xl border border-white/8 bg-[#090A0D] p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">
           {command}
         </pre>
 
-        <div className="mt-4 flex items-center justify-between">
-          <span className="text-xs text-slate-400">
-            RigTune creates an automatic JSON rollback snapshot before modifying registry or power settings.
+        <div className="mt-4 flex items-center justify-between gap-4">
+          <span className="text-xs text-slate-500">
+            Automatic JSON backup snapshot is created before any registry or power change.
           </span>
           <button
             onClick={onClose}
-            className="rounded-lg border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+            className="shrink-0 whitespace-nowrap rounded-lg bg-white/8 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/15"
           >
             Close
           </button>

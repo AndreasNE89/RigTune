@@ -1,6 +1,8 @@
+use crate::hardware::gpu::PcieLinkInfo;
 use crate::models::{Finding, Severity, StorageDrive, StorageReport, VolumeSpace};
 use crate::shell::run_command_silent;
 use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -11,6 +13,14 @@ pub struct RawPhysicalDisk {
     pub health_status: Option<u16>,
     pub firmware_version: Option<String>,
     pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RawDiskDrivePnp {
+    pub model: Option<String>,
+    #[serde(rename = "PNPDeviceID")]
+    pub pnp_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +103,7 @@ pub fn query_trim_status() -> (Option<bool>, Option<bool>) {
 pub fn analyze_storage(
     raw_disks: &[RawPhysicalDisk],
     raw_volumes: &[RawLogicalDisk],
+    nvme_pcie_by_model: &HashMap<String, PcieLinkInfo>,
     trim_ntfs: Option<bool>,
     trim_refs: Option<bool>,
 ) -> StorageReport {
@@ -107,7 +118,7 @@ pub fn analyze_storage(
         if media == "SSD" || bus == "NVMe" {
             has_ssd = true;
         }
-        let (health_label, drv_sev) = decode_health_status(d.health_status.unwrap_or(0));
+        let (health_label, mut drv_sev) = decode_health_status(d.health_status.unwrap_or(0));
         let size_gb = ((d.size.unwrap_or(0) as f64) / 1_000_000_000.0 * 10.0).round() / 10.0;
         let model = d
             .friendly_name
@@ -115,6 +126,39 @@ pub fn analyze_storage(
             .unwrap_or_else(|| "Unknown Drive".into())
             .trim()
             .to_string();
+
+        let pcie = if bus == "NVMe" {
+            nvme_pcie_by_model.get(&model.to_uppercase())
+        } else {
+            None
+        };
+        let pcie_cur_gen = pcie.and_then(|p| p.current_speed);
+        let pcie_max_gen = pcie.and_then(|p| p.max_speed);
+        let pcie_cur_w = pcie.and_then(|p| p.current_width);
+        let pcie_max_w = pcie.and_then(|p| p.max_width);
+
+        if bus == "NVMe" {
+            if let (Some(cw), Some(mw)) = (pcie_cur_w, pcie_max_w) {
+                if cw > 0 && mw > cw {
+                    if drv_sev == Severity::Optimal {
+                        drv_sev = Severity::Warning;
+                    }
+                    if status == Severity::Optimal {
+                        status = Severity::Warning;
+                    }
+                    findings.push(Finding {
+                        id: format!("storage-nvme-lanes-{}", drives.len()),
+                        severity: Severity::Warning,
+                        title: format!("NVMe {model} running at PCIe x{cw} instead of x{mw}"),
+                        summary: format!(
+                            "Drive supports x{mw} lanes but negotiated x{cw}. Check M.2 slot lane sharing or BIOS bifurcation."
+                        ),
+                        recommendation: "Move this NVMe drive to a dedicated x4 M.2 slot if available.".to_string(),
+                        impact: "Medium — reduces peak sequential NVMe throughput".to_string(),
+                    });
+                }
+            }
+        }
 
         if drv_sev == Severity::Critical {
             status = Severity::Critical;
@@ -126,7 +170,7 @@ pub fn analyze_storage(
                 recommendation: "Back up your data and inspect SMART diagnostics with the drive vendor's utility.".to_string(),
                 impact: "Critical — imminent data loss or severe I/O stalls".to_string(),
             });
-        } else if drv_sev == Severity::Warning && status != Severity::Critical {
+        } else if health_label == "Warning" && status != Severity::Critical {
             status = Severity::Warning;
             findings.push(Finding {
                 id: format!("storage-warning-{}", drives.len()),
@@ -150,10 +194,10 @@ pub fn analyze_storage(
                 .unwrap_or_else(|| "N/A".into())
                 .trim()
                 .to_string(),
-            pcie_current_gen: None,
-            pcie_max_gen: None,
-            pcie_current_width: None,
-            pcie_max_width: None,
+            pcie_current_gen: pcie_cur_gen,
+            pcie_max_gen,
+            pcie_current_width: pcie_cur_w,
+            pcie_max_width: pcie_max_w,
             status: drv_sev,
         });
     }
@@ -260,8 +304,63 @@ mod tests {
             firmware_version: Some("EIFK31.7".into()),
             size: Some(2_000_000_000_000),
         }];
-        let rep = analyze_storage(&disks, &[], Some(false), Some(true));
+        let rep = analyze_storage(&disks, &[], &HashMap::new(), Some(false), Some(true));
         assert_eq!(rep.status, Severity::Critical);
         assert!(rep.findings.iter().any(|f| f.id == "storage-trim-disabled"));
+    }
+
+    #[test]
+    fn flags_nvme_pcie_lane_bottleneck() {
+        let disks = vec![RawPhysicalDisk {
+            friendly_name: Some("KINGSTON SFYRD2000G".into()),
+            media_type: Some(4),
+            bus_type: Some(17),
+            health_status: Some(0),
+            firmware_version: Some("EIFK31.7".into()),
+            size: Some(2_000_000_000_000),
+        }];
+        let mut map = HashMap::new();
+        map.insert(
+            "KINGSTON SFYRD2000G".to_string(),
+            PcieLinkInfo {
+                instance_id: "SCSI\\NVME".into(),
+                current_speed: Some(4),
+                max_speed: Some(4),
+                current_width: Some(2),
+                max_width: Some(4),
+            },
+        );
+        let rep = analyze_storage(&disks, &[], &map, Some(true), Some(true));
+        assert_eq!(rep.status, Severity::Warning);
+        assert_eq!(rep.drives[0].pcie_current_gen, Some(4));
+        assert_eq!(rep.drives[0].pcie_current_width, Some(2));
+        assert!(rep.findings.iter().any(|f| f.id == "storage-nvme-lanes-0"));
+    }
+
+    #[test]
+    fn ignores_parent_pcie_controller_for_sata_drives() {
+        let disks = vec![RawPhysicalDisk {
+            friendly_name: Some("Samsung SSD 860 EVO 1TB".into()),
+            media_type: Some(4),
+            bus_type: Some(11), // SATA
+            health_status: Some(0),
+            firmware_version: Some("RVT04B6Q".into()),
+            size: Some(1_000_000_000_000),
+        }];
+        let mut map = HashMap::new();
+        map.insert(
+            "SAMSUNG SSD 860 EVO 1TB".to_string(),
+            PcieLinkInfo {
+                instance_id: "SCSI\\SATA".into(),
+                current_speed: Some(2),
+                max_speed: Some(2),
+                current_width: Some(1),
+                max_width: Some(1),
+            },
+        );
+        let rep = analyze_storage(&disks, &[], &map, Some(true), Some(true));
+        assert_eq!(rep.drives[0].bus_type, "SATA");
+        assert_eq!(rep.drives[0].pcie_current_gen, None);
+        assert_eq!(rep.drives[0].pcie_current_width, None);
     }
 }

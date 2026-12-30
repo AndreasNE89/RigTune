@@ -11,61 +11,80 @@ interface ActionToastProps {
 export const ActionToast: React.FC<ActionToastProps> = ({ result, onDismiss, onElevate }) => {
   if (!result) return null;
 
-  const tone = result.dryRun
-    ? "border-cyan-500/35 bg-[#0C1824]/95 text-cyan-100"
-    : result.success
-      ? "border-emerald-500/35 bg-[#0A1E1A]/95 text-emerald-100"
-      : "border-rose-500/40 bg-[#230E15]/95 text-rose-100";
+  const hasErrors = !result.success || result.errors.length > 0;
+  const borderClass = result.dryRun
+    ? "border-sky-500/35"
+    : hasErrors
+      ? "border-rose-500/45"
+      : "border-emerald-500/35";
 
   return (
-    <div className={`fixed right-5 bottom-5 z-40 w-full max-w-md rounded-2xl border p-4 shadow-2xl backdrop-blur-md ${tone}`}>
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed right-5 bottom-5 z-40 w-full max-w-md rounded-xl border bg-[#14171F]/98 p-4 shadow-2xl backdrop-blur-md ${borderClass}`}
+    >
       <div className="flex items-start gap-3">
         <div className="mt-0.5 shrink-0">
           {result.dryRun ? (
-            <FlaskConical className="h-5 w-5 text-cyan-400" />
-          ) : result.success ? (
-            <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+            <FlaskConical className="h-4 w-4 text-sky-400" />
+          ) : hasErrors ? (
+            <AlertCircle className="h-4 w-4 text-rose-400" />
           ) : (
-            <AlertCircle className="h-5 w-5 text-rose-400" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
           )}
         </div>
+
         <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-semibold leading-snug">{result.message}</p>
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-sm font-medium leading-snug text-white">{result.message}</p>
             <button
               onClick={onDismiss}
-              className="rounded-md p-1 opacity-70 transition hover:bg-white/10 hover:opacity-100"
+              className="rounded p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
               aria-label="Dismiss notification"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
+
           {result.backupId && (
-            <p className="font-mono-num mt-1 text-[11px] opacity-80">
-              Rollback snapshot saved: {result.backupId}
+            <p className="font-mono-num mt-1 text-[11px] text-slate-400">
+              Snapshot saved: {result.backupId}
             </p>
           )}
+
           {result.requiresReboot && !result.dryRun && result.success && (
-            <p className="mt-1 text-xs font-medium text-amber-300">
+            <p className="mt-1 text-xs text-amber-300">
               Restart Windows for this hardware setting to take effect.
             </p>
           )}
+
+          {/* Errors always shown FIRST and never hidden behind truncation */}
+          {result.errors.length > 0 && (
+            <ul className="font-mono-num mt-2 max-h-32 space-y-1 overflow-y-auto rounded-lg border border-rose-500/25 bg-rose-950/35 p-2.5 text-[11px] text-rose-200">
+              {result.errors.map((err, i) => (
+                <li key={i} className="break-words">
+                  {err}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {/* Scrollable operations log without silent hiding */}
           {result.details.length > 0 && (
-            <ul className="font-mono-num mt-2 max-h-28 space-y-0.5 overflow-y-auto rounded-lg bg-black/30 p-2 text-[11px] opacity-85">
-              {result.details.slice(0, 6).map((d, i) => (
-                <li key={i} className="truncate">
+            <ul className="font-mono-num mt-2 max-h-36 space-y-0.5 overflow-y-auto rounded-lg bg-black/35 p-2.5 text-[11px] text-slate-300">
+              {result.details.map((d, i) => (
+                <li key={i} className="break-words">
                   {d}
                 </li>
               ))}
-              {result.details.length > 6 && (
-                <li className="text-slate-400">+{result.details.length - 6} more operations</li>
-              )}
             </ul>
           )}
+
           {result.requiresAdmin && (
             <button
               onClick={onElevate}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-slate-200"
             >
               <ShieldAlert className="h-3.5 w-3.5" />
               Relaunch as Administrator

@@ -182,6 +182,83 @@ pub fn query_pcie_link_native(instance_id: &str) -> Option<PcieLinkInfo> {
     })
 }
 
+/// Resolve PCIe link speed/width of a child storage DevNode (e.g. `SCSI\DISK&VEN_NVME...`)
+/// by walking up to its parent PCIe NVMe controller via `CM_Get_Parent`.
+#[cfg(windows)]
+pub fn query_parent_pcie_link_native(child_instance_id: &str) -> Option<PcieLinkInfo> {
+    use windows::core::{GUID, PWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL,
+        CR_SUCCESS,
+    };
+    use windows::Win32::Devices::Properties::{DEVPROPKEY, DEVPROPTYPE};
+
+    const PCI_GUID: GUID = GUID::from_u128(0x3AB22E31_8264_4B4E_9AF5_A8D2D8E33E62);
+
+    let mut id_w: Vec<u16> = child_instance_id.encode_utf16().chain(Some(0)).collect();
+    let mut devinst: u32 = 0;
+
+    let cr = unsafe {
+        CM_Locate_DevNodeW(
+            &mut devinst,
+            PWSTR(id_w.as_mut_ptr()),
+            CM_LOCATE_DEVNODE_NORMAL,
+        )
+    };
+    if cr != CR_SUCCESS || devinst == 0 {
+        return None;
+    }
+
+    let mut parent: u32 = 0;
+    if unsafe { CM_Get_Parent(&mut parent, devinst, 0) } != CR_SUCCESS || parent == 0 {
+        return None;
+    }
+
+    let read_u32_prop = |pid: u32| -> Option<u32> {
+        let key = DEVPROPKEY { fmtid: PCI_GUID, pid };
+        let mut prop_type = DEVPROPTYPE(0);
+        let mut buf = [0u8; 4];
+        let mut buf_size = 4u32;
+        let res = unsafe {
+            CM_Get_DevNode_PropertyW(
+                parent,
+                &key,
+                &mut prop_type,
+                Some(buf.as_mut_ptr()),
+                &mut buf_size,
+                0,
+            )
+        };
+        if res == CR_SUCCESS && buf_size == 4 {
+            Some(u32::from_le_bytes(buf))
+        } else {
+            None
+        }
+    };
+
+    let current_speed = read_u32_prop(9);
+    let current_width = read_u32_prop(10);
+    let max_speed = read_u32_prop(11);
+    let max_width = read_u32_prop(12);
+
+    if current_speed.is_none() && current_width.is_none() {
+        return None;
+    }
+
+    Some(PcieLinkInfo {
+        instance_id: child_instance_id.to_string(),
+        current_speed,
+        max_speed,
+        current_width,
+        max_width,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn query_parent_pcie_link_native(_child_instance_id: &str) -> Option<PcieLinkInfo> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn query_pcie_link_native(_instance_id: &str) -> Option<PcieLinkInfo> {
     None

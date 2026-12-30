@@ -5,7 +5,7 @@ pub mod tweaks;
 
 use crate::hardware::cpu::query_power_scheme_and_throttle;
 use crate::models::{ActionResult, BackupSnapshot, CacheSummary, DebloatStateReport, RiskLevel};
-use crate::safety::{append_audit_log, save_backup_snapshot};
+use crate::safety::{append_audit_log, save_backup_snapshot, validate_windows_guid};
 use crate::shell::{is_process_elevated, run_command_silent};
 use chrono::Utc;
 
@@ -56,8 +56,22 @@ pub fn scan_debloat_state() -> DebloatStateReport {
     }
 }
 
-/// Switch Windows active power plan GUID with automatic rollback snapshot.
+/// Switch Windows active power plan GUID with strict validation and automatic rollback snapshot.
 pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
+    if let Err(err) = validate_windows_guid(target_guid) {
+        return ActionResult {
+            success: false,
+            dry_run,
+            message: err.clone(),
+            details: vec![],
+            errors: vec![err],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+            previous_hz: None,
+        };
+    }
+
     let (prev_guid, prev_name, _, _) = query_power_scheme_and_throttle();
 
     if dry_run {
@@ -70,9 +84,11 @@ pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
             dry_run: true,
             message: msg,
             details: vec![format!("powercfg /setactive {target_guid}")],
+            errors: vec![],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
@@ -82,7 +98,7 @@ pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
         created_at: Utc::now().to_rfc3339(),
         label: format!("Power Plan Change (from {prev_name})"),
         registry_entries: vec![],
-        previous_power_plan_guid: Some(prev_guid),
+        previous_power_plan_guid: validate_windows_guid(&prev_guid).ok().map(|_| prev_guid),
         tweak_ids: vec![],
     };
     let backup_id = save_backup_snapshot(&snap).ok().map(|_| id);
@@ -96,9 +112,11 @@ pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
                 dry_run: false,
                 message: msg,
                 details: vec![format!("Executed: powercfg /setactive {target_guid}")],
+                errors: vec![],
                 backup_id,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
         Err(e) => {
@@ -107,11 +125,13 @@ pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
             ActionResult {
                 success: false,
                 dry_run: false,
-                message: msg,
+                message: msg.clone(),
                 details: vec![],
+                errors: vec![msg],
                 backup_id,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
     }
@@ -130,9 +150,11 @@ pub fn fix_cpu_max_throttle(dry_run: bool) -> ActionResult {
                 "powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100".into(),
                 "powercfg /setactive SCHEME_CURRENT".into(),
             ],
+            errors: vec![],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
@@ -151,20 +173,27 @@ pub fn fix_cpu_max_throttle(dry_run: bool) -> ActionResult {
                 dry_run: false,
                 message: msg,
                 details: vec!["Active power scheme updated and reloaded.".into()],
+                errors: vec![],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
-        (Err(e), _) | (_, Err(e)) => ActionResult {
-            success: false,
-            dry_run: false,
-            message: format!("Failed updating processor max state: {e}"),
-            details: vec![],
-            backup_id: None,
-            requires_reboot: false,
-            requires_admin: false,
-        },
+        (Err(e), _) | (_, Err(e)) => {
+            let msg = format!("Failed updating processor max state: {e}");
+            ActionResult {
+                success: false,
+                dry_run: false,
+                message: msg.clone(),
+                details: vec![],
+                errors: vec![msg],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin: false,
+                previous_hz: None,
+            }
+        }
     }
 }
 
@@ -178,21 +207,26 @@ pub fn enable_ntfs_trim(dry_run: bool) -> ActionResult {
             dry_run: true,
             message: msg,
             details: vec!["fsutil behavior set DisableDeleteNotify 0".into()],
+            errors: vec![],
             backup_id: None,
             requires_reboot: false,
             requires_admin: false,
+            previous_hz: None,
         };
     }
 
     if !is_process_elevated() {
+        let msg = "Enabling NTFS TRIM via fsutil requires Administrator privileges.".to_string();
         return ActionResult {
             success: false,
             dry_run: false,
-            message: "Enabling NTFS TRIM via fsutil requires Administrator privileges.".into(),
+            message: msg.clone(),
             details: vec![],
+            errors: vec![msg],
             backup_id: None,
             requires_reboot: false,
             requires_admin: true,
+            previous_hz: None,
         };
     }
 
@@ -205,33 +239,96 @@ pub fn enable_ntfs_trim(dry_run: bool) -> ActionResult {
                 dry_run: false,
                 message: msg,
                 details: vec![out],
+                errors: vec![],
                 backup_id: None,
                 requires_reboot: false,
                 requires_admin: false,
+                previous_hz: None,
             }
         }
-        Err(e) => ActionResult {
-            success: false,
-            dry_run: false,
-            message: format!("Failed enabling NTFS TRIM: {e}"),
-            details: vec![],
-            backup_id: None,
-            requires_reboot: false,
-            requires_admin: false,
-        },
+        Err(e) => {
+            let msg = format!("Failed enabling NTFS TRIM: {e}");
+            append_audit_log("enable_trim", "ntfs", false, false, &msg);
+            ActionResult {
+                success: false,
+                dry_run: false,
+                message: msg.clone(),
+                details: vec![],
+                errors: vec![msg],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin: false,
+                previous_hz: None,
+            }
+        }
     }
 }
 
 /// Apply all tweaks belonging to a named preset ("recommended", "gaming", "privacy").
+/// Explicitly reports any HKLM admin-only tweaks that were skipped when running as Standard User.
 pub fn apply_preset(preset: &str, dry_run: bool) -> ActionResult {
     let elevated = is_process_elevated();
-    let ids: Vec<String> = tweaks::tweak_catalog()
+    let all_in_preset: Vec<_> = tweaks::tweak_catalog()
         .iter()
         .filter(|t| t.presets.contains(&preset))
-        // If not elevated and not dry-run, apply all non-admin tweaks in the preset rather than failing completely
-        .filter(|t| dry_run || elevated || !t.requires_admin)
-        .map(|t| t.id.to_string())
         .collect();
 
-    tweaks::execute_tweaks(&ids, true, dry_run)
+    let mut runnable_ids = Vec::new();
+    let mut skipped_admin_names = Vec::new();
+
+    for t in &all_in_preset {
+        if dry_run || elevated || !t.requires_admin {
+            runnable_ids.push(t.id.to_string());
+        } else {
+            skipped_admin_names.push(t.name);
+        }
+    }
+
+    if runnable_ids.is_empty() && !skipped_admin_names.is_empty() {
+        let msg = format!(
+            "Preset '{preset}' requires Administrator privileges for: {}.",
+            skipped_admin_names.join(", ")
+        );
+        return ActionResult {
+            success: false,
+            dry_run,
+            message: msg.clone(),
+            details: vec![],
+            errors: vec![msg],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: true,
+            previous_hz: None,
+        };
+    }
+
+    let mut res = tweaks::execute_tweaks(&runnable_ids, true, dry_run);
+    if !skipped_admin_names.is_empty() {
+        res.requires_admin = true;
+        res.details.push(format!(
+            "Skipped {} admin-only HKLM tweak(s) — relaunch as Admin to apply: {}",
+            skipped_admin_names.len(),
+            skipped_admin_names.join(", ")
+        ));
+        if res.success {
+            res.message = format!(
+                "{} ({} admin-only HKLM tweak(s) skipped — relaunch as Admin for full preset.)",
+                res.message,
+                skipped_admin_names.len()
+            );
+        }
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_power_plan_rejects_malformed_guid() {
+        let res = set_power_plan("bad-guid && calc.exe", true);
+        assert!(!res.success);
+        assert!(!res.errors.is_empty());
+    }
 }
