@@ -8,12 +8,27 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub fn rigtune_data_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = base.join("RigTune");
-    let _ = fs::create_dir_all(&dir);
-    dir
+    let mut candidates = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("RigTune"));
+    }
+    candidates.push(std::env::temp_dir().join("RigTune"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("rigtune-data"));
+        }
+    }
+
+    for dir in &candidates {
+        if fs::create_dir_all(dir).is_ok() {
+            let probe = dir.join(".probe");
+            if fs::write(&probe, b"ok").is_ok() {
+                let _ = fs::remove_file(&probe);
+                return dir.clone();
+            }
+        }
+    }
+    candidates.into_iter().last().unwrap_or_else(std::env::temp_dir)
 }
 
 pub fn backups_dir() -> PathBuf {

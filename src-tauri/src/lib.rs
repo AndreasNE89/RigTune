@@ -161,10 +161,89 @@ fn request_elevation(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Pick the first writable directory for WebView2 user data.
+/// Falls back cleanly from `%LOCALAPPDATA%\org.rigtune.desktop` to `%TEMP%\RigTune-WebView2`
+/// and finally `<exe_dir>\rigtune-webview2-data` so strict Windows folder protections never
+/// crash startup with `Access is denied (os error 5)` or WebView2 `0x8000FFFF`.
+fn resolve_writable_webview_dir(app: &tauri::App) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(local) = app.path().app_local_data_dir() {
+        candidates.push(local);
+    }
+    candidates.push(std::env::temp_dir().join("RigTune-WebView2"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("rigtune-webview2-data"));
+        }
+    }
+
+    for dir in candidates {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let probe = dir.join(".rigtune_write_probe");
+            if std::fs::write(&probe, b"ok").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn show_startup_error_dialog(message: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    let title: Vec<u16> = OsStr::new("RigTune — Startup Error")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let body: Vec<u16> = OsStr::new(message).encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_error_dialog(message: &str) {
+    eprintln!("RigTune startup error: {message}");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let chosen_dir = resolve_writable_webview_dir(app);
+            let win_cfg = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or_else(|| std::io::Error::other("Missing main window config"))?;
+
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?;
+            if let Some(dir) = chosen_dir {
+                builder = builder.data_directory(dir);
+            }
+
+            if let Err(err) = builder.build() {
+                show_startup_error_dialog(&format!(
+                    "RigTune could not initialize its desktop window (WebView2).\n\nDetails: {err}"
+                ));
+                return Err(err.into());
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_system,
             check_driver_updates,

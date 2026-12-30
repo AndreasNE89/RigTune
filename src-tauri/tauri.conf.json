@@ -12,6 +12,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "RigTune — Windows Hardware Optimizer & Debloater",
         "width": 1340,
         "height": 860,
