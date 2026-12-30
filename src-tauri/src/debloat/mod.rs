@@ -1,0 +1,237 @@
+pub mod appx;
+pub mod cache;
+pub mod startup;
+pub mod tweaks;
+
+use crate::hardware::cpu::query_power_scheme_and_throttle;
+use crate::models::{ActionResult, BackupSnapshot, CacheSummary, DebloatStateReport, RiskLevel};
+use crate::safety::{append_audit_log, save_backup_snapshot};
+use crate::shell::{is_process_elevated, run_command_silent};
+use chrono::Utc;
+
+pub fn empty_debloat_state() -> DebloatStateReport {
+    DebloatStateReport {
+        tweaks: vec![],
+        appx_packages: vec![],
+        startup_items: vec![],
+        cache_summary: CacheSummary {
+            total_reclaimable_mb: 0.0,
+            locations: vec![],
+        },
+        applied_tweak_count: 0,
+        total_tweak_count: 0,
+        removable_bloat_count: 0,
+    }
+}
+
+/// Scan all debloat subsystems (registry tweaks, installed Appx bloatware, startup items, temp caches).
+pub fn scan_debloat_state() -> DebloatStateReport {
+    let appx_handle = std::thread::spawn(appx::scan_installed_bloatware);
+    let cache_handle = std::thread::spawn(cache::scan_caches);
+
+    let tweak_list = tweaks::scan_tweaks();
+    let startup_items = startup::scan_startup_items();
+
+    let appx_packages = appx_handle.join().unwrap_or_default();
+    let cache_summary = cache_handle.join().unwrap_or(CacheSummary {
+        total_reclaimable_mb: 0.0,
+        locations: vec![],
+    });
+
+    let applied_tweak_count = tweak_list.iter().filter(|t| t.is_applied).count();
+    let total_tweak_count = tweak_list.len();
+    let removable_bloat_count = appx_packages
+        .iter()
+        .filter(|p| p.risk == RiskLevel::Safe && !p.protected)
+        .count();
+
+    DebloatStateReport {
+        tweaks: tweak_list,
+        appx_packages,
+        startup_items,
+        cache_summary,
+        applied_tweak_count,
+        total_tweak_count,
+        removable_bloat_count,
+    }
+}
+
+/// Switch Windows active power plan GUID with automatic rollback snapshot.
+pub fn set_power_plan(target_guid: &str, dry_run: bool) -> ActionResult {
+    let (prev_guid, prev_name, _, _) = query_power_scheme_and_throttle();
+
+    if dry_run {
+        let msg = format!(
+            "[Dry Run] Would switch Windows power plan from '{prev_name}' ({prev_guid}) to {target_guid}."
+        );
+        append_audit_log("set_power_plan", target_guid, true, true, &msg);
+        return ActionResult {
+            success: true,
+            dry_run: true,
+            message: msg,
+            details: vec![format!("powercfg /setactive {target_guid}")],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+        };
+    }
+
+    let id = format!("snap-power-{}", Utc::now().format("%Y%m%d-%H%M%S"));
+    let snap = BackupSnapshot {
+        id: id.clone(),
+        created_at: Utc::now().to_rfc3339(),
+        label: format!("Power Plan Change (from {prev_name})"),
+        registry_entries: vec![],
+        previous_power_plan_guid: Some(prev_guid),
+        tweak_ids: vec![],
+    };
+    let backup_id = save_backup_snapshot(&snap).ok().map(|_| id);
+
+    match run_command_silent("powercfg", &["/setactive", target_guid]) {
+        Ok(_) => {
+            let msg = format!("Switched active Windows power scheme to {target_guid}.");
+            append_audit_log("set_power_plan", target_guid, false, true, &msg);
+            ActionResult {
+                success: true,
+                dry_run: false,
+                message: msg,
+                details: vec![format!("Executed: powercfg /setactive {target_guid}")],
+                backup_id,
+                requires_reboot: false,
+                requires_admin: false,
+            }
+        }
+        Err(e) => {
+            let msg = format!("Failed to switch power plan: {e}");
+            append_audit_log("set_power_plan", target_guid, false, false, &msg);
+            ActionResult {
+                success: false,
+                dry_run: false,
+                message: msg,
+                details: vec![],
+                backup_id,
+                requires_reboot: false,
+                requires_admin: false,
+            }
+        }
+    }
+}
+
+/// Restore Maximum Processor State to 100% on AC so CPU Turbo/Precision Boost works unrestricted.
+pub fn fix_cpu_max_throttle(dry_run: bool) -> ActionResult {
+    if dry_run {
+        let msg = "[Dry Run] Would set AC Maximum Processor State to 100% on active power scheme.".to_string();
+        append_audit_log("fix_cpu_throttle", "100", true, true, &msg);
+        return ActionResult {
+            success: true,
+            dry_run: true,
+            message: msg,
+            details: vec![
+                "powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100".into(),
+                "powercfg /setactive SCHEME_CURRENT".into(),
+            ],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+        };
+    }
+
+    let r1 = run_command_silent(
+        "powercfg",
+        &["/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", "100"],
+    );
+    let r2 = run_command_silent("powercfg", &["/setactive", "SCHEME_CURRENT"]);
+
+    match (r1, r2) {
+        (Ok(_), Ok(_)) => {
+            let msg = "Restored AC Maximum Processor State to 100% (Turbo/Precision Boost unlocked).".to_string();
+            append_audit_log("fix_cpu_throttle", "100", false, true, &msg);
+            ActionResult {
+                success: true,
+                dry_run: false,
+                message: msg,
+                details: vec!["Active power scheme updated and reloaded.".into()],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin: false,
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => ActionResult {
+            success: false,
+            dry_run: false,
+            message: format!("Failed updating processor max state: {e}"),
+            details: vec![],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+        },
+    }
+}
+
+/// Enable NTFS SSD TRIM (`fsutil behavior set DisableDeleteNotify 0`).
+pub fn enable_ntfs_trim(dry_run: bool) -> ActionResult {
+    if dry_run {
+        let msg = "[Dry Run] Would enable NTFS SSD TRIM (DisableDeleteNotify = 0).".to_string();
+        append_audit_log("enable_trim", "ntfs", true, true, &msg);
+        return ActionResult {
+            success: true,
+            dry_run: true,
+            message: msg,
+            details: vec!["fsutil behavior set DisableDeleteNotify 0".into()],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+        };
+    }
+
+    if !is_process_elevated() {
+        return ActionResult {
+            success: false,
+            dry_run: false,
+            message: "Enabling NTFS TRIM via fsutil requires Administrator privileges.".into(),
+            details: vec![],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: true,
+        };
+    }
+
+    match run_command_silent("fsutil", &["behavior", "set", "DisableDeleteNotify", "0"]) {
+        Ok(out) => {
+            let msg = "Enabled NTFS SSD TRIM successfully.".to_string();
+            append_audit_log("enable_trim", "ntfs", false, true, &msg);
+            ActionResult {
+                success: true,
+                dry_run: false,
+                message: msg,
+                details: vec![out],
+                backup_id: None,
+                requires_reboot: false,
+                requires_admin: false,
+            }
+        }
+        Err(e) => ActionResult {
+            success: false,
+            dry_run: false,
+            message: format!("Failed enabling NTFS TRIM: {e}"),
+            details: vec![],
+            backup_id: None,
+            requires_reboot: false,
+            requires_admin: false,
+        },
+    }
+}
+
+/// Apply all tweaks belonging to a named preset ("recommended", "gaming", "privacy").
+pub fn apply_preset(preset: &str, dry_run: bool) -> ActionResult {
+    let elevated = is_process_elevated();
+    let ids: Vec<String> = tweaks::tweak_catalog()
+        .iter()
+        .filter(|t| t.presets.contains(&preset))
+        // If not elevated and not dry-run, apply all non-admin tweaks in the preset rather than failing completely
+        .filter(|t| dry_run || elevated || !t.requires_admin)
+        .map(|t| t.id.to_string())
+        .collect();
+
+    tweaks::execute_tweaks(&ids, true, dry_run)
+}

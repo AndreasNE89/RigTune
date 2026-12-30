@@ -1,0 +1,357 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  createBrowserPreviewReport,
+  PREVIEW_AUDIT,
+  PREVIEW_BACKUPS,
+  PREVIEW_DRIVER_UPDATES,
+} from "@/lib/demoSnapshot";
+import type {
+  ActionResult,
+  AuditLogEntry,
+  BackupSnapshot,
+  DriverUpdateCheckResult,
+  Severity,
+  SystemScanReport,
+} from "@/types/system";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+// In-memory state only used in browser preview mode outside Tauri
+let previewReport: SystemScanReport | null = null;
+let previewBackups: BackupSnapshot[] = [...PREVIEW_BACKUPS];
+let previewAudit: AuditLogEntry[] = [...PREVIEW_AUDIT];
+
+function ensurePreviewReport(): SystemScanReport {
+  if (!previewReport) {
+    previewReport = createBrowserPreviewReport();
+  }
+  return previewReport;
+}
+
+export async function scanSystem(): Promise<SystemScanReport> {
+  if (isTauriRuntime()) {
+    return invoke<SystemScanReport>("scan_system");
+  }
+  return structuredClone(ensurePreviewReport());
+}
+
+export async function checkDriverUpdates(): Promise<DriverUpdateCheckResult> {
+  if (isTauriRuntime()) {
+    return invoke<DriverUpdateCheckResult>("check_driver_updates");
+  }
+  return structuredClone(PREVIEW_DRIVER_UPDATES);
+}
+
+export async function applyTweaks(
+  tweakIds: string[],
+  apply: boolean,
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("apply_tweaks", { tweakIds, apply, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  if (!dryRun) {
+    for (const t of rep.debloat.tweaks) {
+      if (tweakIds.includes(t.id)) {
+        t.isApplied = apply;
+        t.currentStateLabel = apply ? t.targetStateLabel : "Default";
+      }
+    }
+    rep.debloat.appliedTweakCount = rep.debloat.tweaks.filter((t) => t.isApplied).length;
+    previewBackups.unshift({
+      id: `snap-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      label: `${apply ? "Apply" : "Revert"} ${tweakIds.length} tweak(s)`,
+      registryEntries: [],
+      previousPowerPlanGuid: null,
+      tweakIds,
+    });
+  }
+  const msg = dryRun
+    ? `[Dry Run] Simulated ${apply ? "applying" : "reverting"} ${tweakIds.length} tweak(s).`
+    : `${apply ? "Applied" : "Reverted"} ${tweakIds.length} tweak(s) with backup snapshot.`;
+  previewAudit.unshift({
+    timestamp: new Date().toISOString(),
+    action: apply ? "apply_tweaks" : "revert_tweaks",
+    target: tweakIds.join(","),
+    dryRun,
+    success: true,
+    summary: msg,
+  });
+  return {
+    success: true,
+    dryRun,
+    message: msg,
+    details: tweakIds.map((id) => `${dryRun ? "[Dry Run] " : ""}${apply ? "Set" : "Revert"} ${id}`),
+    backupId: dryRun ? null : previewBackups[0]?.id ?? null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function applyPreset(preset: string, dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("apply_preset", { preset, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  const ids = rep.debloat.tweaks.filter((t) => t.presets.includes(preset)).map((t) => t.id);
+  return applyTweaks(ids, true, dryRun);
+}
+
+export async function removeAppxPackages(
+  packageFullNames: string[],
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("remove_appx_packages", { packageFullNames, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  if (!dryRun) {
+    rep.debloat.appxPackages = rep.debloat.appxPackages.filter(
+      (p) => !packageFullNames.includes(p.packageFullName),
+    );
+    rep.debloat.removableBloatCount = rep.debloat.appxPackages.length;
+  }
+  return {
+    success: true,
+    dryRun,
+    message: dryRun
+      ? `[Dry Run] Would remove ${packageFullNames.length} package(s).`
+      : `Removed ${packageFullNames.length} package(s).`,
+    details: packageFullNames,
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function toggleStartupItem(
+  itemId: string,
+  enable: boolean,
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("toggle_startup_item", { itemId, enable, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  if (!dryRun) {
+    const found = rep.debloat.startupItems.find((s) => s.id === itemId);
+    if (found) found.enabled = enable;
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] " : ""}${enable ? "Enabled" : "Disabled"} startup entry.`,
+    details: [itemId],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function cleanCaches(locationIds: string[], dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("clean_caches", { locationIds, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  const freed = rep.debloat.cacheSummary.totalReclaimableMb;
+  if (!dryRun) {
+    rep.debloat.cacheSummary.totalReclaimableMb = 0;
+    rep.debloat.cacheSummary.locations = rep.debloat.cacheSummary.locations.map((l) => ({
+      ...l,
+      sizeMb: 0,
+      fileCount: 0,
+    }));
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Would reclaim" : "Reclaimed"} ${freed.toFixed(1)} MB.`,
+    details: locationIds,
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function setDisplayRefresh(
+  deviceName: string,
+  targetHz: number,
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("set_display_refresh", { deviceName, targetHz, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  if (!dryRun) {
+    const d = rep.displays.find((x) => x.deviceName === deviceName);
+    if (d) {
+      d.currentHz = targetHz;
+      d.status = targetHz + 2 >= d.maxSupportedHz ? "optimal" : "warning";
+    }
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Verified" : "Updated"} ${deviceName} to ${targetHz}Hz.`,
+    details: [],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function setPowerPlan(guid: string, dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("set_power_plan", { guid, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  if (!dryRun) {
+    rep.cpu.activePowerPlanGuid = guid;
+    rep.cpu.activePowerPlanName =
+      guid === "381b4222-f694-41f0-9685-ff5bb260df2e" ? "Balanced" : "High performance";
+    rep.cpu.status = "optimal";
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Would switch" : "Switched"} power plan to ${guid}.`,
+    details: [`powercfg /setactive ${guid}`],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function fixCpuThrottle(dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("fix_cpu_throttle", { dryRun });
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Would restore" : "Restored"} AC Maximum Processor State to 100%.`,
+    details: [],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function enableNtfsTrim(dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("enable_ntfs_trim", { dryRun });
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Would enable" : "Enabled"} NTFS SSD TRIM.`,
+    details: [],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function listBackups(): Promise<BackupSnapshot[]> {
+  if (isTauriRuntime()) {
+    return invoke<BackupSnapshot[]>("list_backups");
+  }
+  return structuredClone(previewBackups);
+}
+
+export async function rollbackBackup(snapshotId: string, dryRun: boolean): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("rollback_backup", { snapshotId, dryRun });
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Verified rollback for" : "Rolled back"} ${snapshotId}.`,
+    details: [],
+    backupId: snapshotId,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function getAuditLog(limit = 100): Promise<AuditLogEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<AuditLogEntry[]>("get_audit_log", { limit });
+  }
+  return structuredClone(previewAudit.slice(0, limit));
+}
+
+export async function createRestorePoint(
+  description: string,
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("create_restore_point", { description, dryRun });
+  }
+  return {
+    success: true,
+    dryRun,
+    message: `${dryRun ? "[Dry Run] Would create" : "Created"} Restore Point: ${description}`,
+    details: [],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+  };
+}
+
+export async function exportReportMarkdown(report: SystemScanReport): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("export_report_markdown", { report });
+  }
+  return `# RigTune Report\n\n- Overall Score: ${report.scores.overall}/100\n- CPU: ${report.cpu.name}\n- RAM: ${report.memory.totalGb} GB ${report.memory.ddrGeneration} @ ${report.memory.configuredSpeedMt} MT/s\n`;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("open_external_url", { url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export async function requestElevation(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("request_elevation");
+  }
+}
+
+export function formatVramGb(vramMb: number): string {
+  if (vramMb >= 1024) {
+    return `${(vramMb / 1024).toFixed(1)} GB`;
+  }
+  return `${vramMb} MB`;
+}
+
+export function formatGhz(mhz: number): string {
+  if (mhz <= 0) return "—";
+  return `${(mhz / 1000).toFixed(2)} GHz`;
+}
+
+export function severityRank(sev: Severity): number {
+  switch (sev) {
+    case "critical":
+      return 0;
+    case "warning":
+      return 1;
+    case "info":
+      return 2;
+    case "optimal":
+      return 3;
+  }
+}
+
+export function scoreColorClass(score: number): string {
+  if (score >= 90) return "text-emerald-400";
+  if (score >= 75) return "text-cyan-400";
+  if (score >= 55) return "text-amber-400";
+  return "text-rose-400";
+}
