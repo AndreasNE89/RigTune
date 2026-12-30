@@ -5,8 +5,8 @@ pub mod safety;
 pub mod shell;
 
 use crate::models::{
-    ActionResult, AuditLogEntry, BackupSnapshot, DriverUpdateCheckResult, LiveTelemetrySnapshot,
-    SystemScanReport,
+    ActionResult, AuditLogEntry, BackupSnapshot, BloatFinderReport, DriverUpdateCheckResult,
+    LiveTelemetrySnapshot, SystemScanReport,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -55,6 +55,22 @@ async fn remove_appx_packages(package_full_names: Vec<String>, dry_run: bool) ->
     tauri::async_runtime::spawn_blocking(move || debloat::appx::remove_appx_packages(&package_full_names, dry_run))
         .await
         .map_err(|e| format!("Appx removal failed: {e}"))
+}
+
+#[tauri::command]
+async fn scan_bloat_software() -> Result<BloatFinderReport, String> {
+    tauri::async_runtime::spawn_blocking(|| debloat::bloat_finder::scan_bloat_software(None))
+        .await
+        .map_err(|e| format!("Bloat software scan failed: {e}"))
+}
+
+#[tauri::command]
+async fn uninstall_software(software_id: String, dry_run: bool) -> Result<ActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        debloat::bloat_finder::uninstall_software(&software_id, dry_run)
+    })
+    .await
+    .map_err(|e| format!("Uninstall task failed: {e}"))
 }
 
 #[tauri::command]
@@ -303,6 +319,8 @@ pub fn run() {
             apply_tweaks,
             apply_preset,
             remove_appx_packages,
+            scan_bloat_software,
+            uninstall_software,
             toggle_startup_item,
             clean_caches,
             set_display_refresh,

@@ -9,6 +9,7 @@ import type {
   ActionResult,
   AuditLogEntry,
   BackupSnapshot,
+  BloatFinderReport,
   DriverUpdateCheckResult,
   LiveTelemetrySnapshot,
   Severity,
@@ -147,6 +148,11 @@ export async function removeAppxPackages(
       (p) => !packageFullNames.includes(p.packageFullName),
     );
     rep.debloat.removableBloatCount = rep.debloat.appxPackages.length;
+    const storeIds = new Set(packageFullNames.map((n) => `store:${n}`));
+    rep.debloat.bloatFinder.items = rep.debloat.bloatFinder.items.filter(
+      (i) => !storeIds.has(i.id),
+    );
+    recomputePreviewBloatCounts(rep);
   }
   return {
     success: true,
@@ -155,6 +161,94 @@ export async function removeAppxPackages(
       ? `[Dry Run] Would remove ${packageFullNames.length} package(s).`
       : `Removed ${packageFullNames.length} package(s).`,
     details: packageFullNames,
+    errors: [],
+    backupId: null,
+    requiresReboot: false,
+    requiresAdmin: false,
+    previousHz: null,
+  };
+}
+
+function recomputePreviewBloatCounts(rep: SystemScanReport): void {
+  const items = rep.debloat.bloatFinder.items;
+  rep.debloat.bloatFinder.totalInstalled = items.length;
+  rep.debloat.bloatFinder.bloatCount = items.filter((i) => i.classification === "bloat").length;
+  rep.debloat.bloatFinder.heavyBackgroundCount = items.filter(
+    (i) => i.classification === "heavyBackground",
+  ).length;
+  rep.debloat.bloatFinder.reclaimableBloatMb = Number(
+    items
+      .filter((i) => i.classification === "bloat")
+      .reduce((acc, i) => acc + i.estimatedSizeMb, 0)
+      .toFixed(1),
+  );
+  rep.debloat.bloatFinder.bloatBackgroundRamMb = Number(
+    items
+      .filter((i) => i.classification === "bloat" || i.classification === "heavyBackground")
+      .reduce((acc, i) => acc + i.runningRamMb, 0)
+      .toFixed(1),
+  );
+}
+
+export async function scanBloatSoftware(): Promise<BloatFinderReport> {
+  if (isTauriRuntime()) {
+    return invoke<BloatFinderReport>("scan_bloat_software");
+  }
+  const rep = ensurePreviewReport();
+  rep.debloat.bloatFinder.scannedAt = new Date().toISOString();
+  return structuredClone(rep.debloat.bloatFinder);
+}
+
+export async function uninstallSoftware(
+  softwareId: string,
+  dryRun: boolean,
+): Promise<ActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ActionResult>("uninstall_software", { softwareId, dryRun });
+  }
+  const rep = ensurePreviewReport();
+  const item = rep.debloat.bloatFinder.items.find((i) => i.id === softwareId);
+  if (!item) {
+    return {
+      success: false,
+      dryRun,
+      message: "Software entry not found.",
+      details: [],
+      errors: ["Software entry not found."],
+      backupId: null,
+      requiresReboot: false,
+      requiresAdmin: false,
+      previousHz: null,
+    };
+  }
+  if (item.protected) {
+    return {
+      success: false,
+      dryRun,
+      message: `Blocked uninstall of protected core component: ${item.name}.`,
+      details: [],
+      errors: [`Blocked uninstall of protected core component: ${item.name}.`],
+      backupId: null,
+      requiresReboot: false,
+      requiresAdmin: false,
+      previousHz: null,
+    };
+  }
+  if (!dryRun) {
+    rep.debloat.bloatFinder.items = rep.debloat.bloatFinder.items.filter(
+      (i) => i.id !== softwareId,
+    );
+    recomputePreviewBloatCounts(rep);
+  }
+  return {
+    success: true,
+    dryRun,
+    message: dryRun
+      ? `[Dry Run] Would uninstall ${item.name}.`
+      : item.source === "store"
+        ? `Removed ${item.name}.`
+        : `Launched official uninstaller for ${item.name}.`,
+    details: item.uninstallCommand ? [`Command: ${item.uninstallCommand}`] : [],
     errors: [],
     backupId: null,
     requiresReboot: false,
@@ -392,6 +486,14 @@ export function formatVramGb(vramMb: number): string {
     return `${(vramMb / 1024).toFixed(1)} GB`;
   }
   return `${vramMb} MB`;
+}
+
+export function formatDiskSize(mb: number): string {
+  if (mb <= 0) return "—";
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(1)} GB`;
+  }
+  return `${Math.round(mb)} MB`;
 }
 
 export function formatGhz(mhz: number): string {

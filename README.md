@@ -21,10 +21,10 @@ Most Windows "optimizers" either blindly break Windows services with opaque scri
    - Translates NVIDIA WDDM versions (e.g., `32.0.16.2147` → `621.47`).
    - Provides on-demand **Windows Update Driver scanning** (`Microsoft.Update.Session`), **Winget hardware-tool upgrade scanning**, and tailored links directly to official vendor portals (NVIDIA, AMD, Intel, and your exact motherboard model).
 
-3. **Safe, Reversible Windows Debloat & Cleanup:**
-   - Curated presets (**Recommended Safe**, **Gaming & Low Latency**, **Privacy Hardened**) plus granular per-tweak toggles showing exact Registry paths before applying.
-   - **Protected Core Guardrail:** Microsoft Store, Defender, WebView2, Terminal, Calculator, Photos, and media codecs are strictly blocked from removal.
-   - **Non-Destructive Startup Manager** (`StartupApproved\Run`) and safe Temp/DirectX cache cleanup.
+3. **Windows Bloat Software Finder & Safe Debloat:**
+   - **Full Win32 + Microsoft Store Software Scanner:** Inventories every installed desktop program (`HKLM`/`WOW6432Node`/`HKCU` Uninstall registry) and Microsoft Store (AppX) package, correlates live running background services, live process RAM usage, startup hooks, and disk size, and ranks apps with transparent `0–100` bloat scores and human-readable reasons (OEM suites like Armoury Crate/MSI Center/Dell/HP, trialware AV like McAfee/Norton, PUPs/cleaners, heavy background launchers/updaters).
+   - **Safe Official Uninstaller Execution:** Runs `Remove-AppxPackage` or the app's authoritative `UninstallString` (normalizing `msiexec /I` to `/X` without invoking a shell), with Dry-Run preview and strict **Protected Core Guardrails** locking drivers, Visual C++/.NET runtimes, Defender, Store, WebView2, and core Windows apps.
+   - Curated debloat presets (**Recommended Safe**, **Gaming & Low Latency**, **Privacy Hardened**), granular per-tweak toggles, non-destructive Startup Manager (`StartupApproved\Run`), and safe Temp cleanup.
 
 4. **Safety First:**
    - **Dry-Run Simulation Mode** previews every operation without modifying Windows.
@@ -40,6 +40,7 @@ RigTune also builds `rigtune-cli` for power users, scripts, and CI diagnostics:
 
 ```powershell
 rigtune-cli summary   # Concise hardware, score, and recommendation overview
+rigtune-cli bloat     # Full Win32 + Store bloat software finder report
 rigtune-cli json      # Full structured JSON scan report
 rigtune-cli markdown  # Shareable Markdown optimization report
 ```

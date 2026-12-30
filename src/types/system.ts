@@ -3,7 +3,9 @@ export type RiskLevel = "safe" | "moderate" | "advanced";
 export type XmpExpoStatus = "active" | "inactive" | "jedecNative" | "unknown";
 export type MemoryChannelMode = "singleChannel" | "dualChannel" | "multiChannel" | "unknown";
 
-export type NavTab = "overview" | "hardware" | "drivers" | "debloat" | "safety";
+export type NavTab = "overview" | "hardware" | "drivers" | "bloat-finder" | "debloat" | "safety";
+export type SoftwareSource = "win32" | "store";
+export type BloatClassification = "bloat" | "heavyBackground" | "normal" | "protected";
 
 export interface Finding {
   id: string;
@@ -275,11 +277,47 @@ export interface CacheSummary {
   locations: CacheLocation[];
 }
 
+export interface InstalledSoftwareItem {
+  id: string;
+  name: string;
+  publisher: string;
+  version: string;
+  source: SoftwareSource;
+  scope: string;
+  installDate: string | null;
+  estimatedSizeMb: number;
+  installLocation: string | null;
+  uninstallCommand: string | null;
+  hasQuietUninstall: boolean;
+  classification: BloatClassification;
+  category: string;
+  risk: RiskLevel;
+  protected: boolean;
+  bloatScore: number;
+  reasons: string[];
+  runningServices: string[];
+  runningProcessCount: number;
+  runningRamMb: number;
+  startupEntries: string[];
+  description: string;
+}
+
+export interface BloatFinderReport {
+  scannedAt: string;
+  totalInstalled: number;
+  bloatCount: number;
+  heavyBackgroundCount: number;
+  reclaimableBloatMb: number;
+  bloatBackgroundRamMb: number;
+  items: InstalledSoftwareItem[];
+}
+
 export interface DebloatStateReport {
   tweaks: TweakStatus[];
   appxPackages: AppxPackageInfo[];
   startupItems: StartupItem[];
   cacheSummary: CacheSummary;
+  bloatFinder: BloatFinderReport;
   appliedTweakCount: number;
   totalTweakCount: number;
   removableBloatCount: number;

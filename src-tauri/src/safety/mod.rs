@@ -552,6 +552,36 @@ pub fn format_markdown_report(report: &SystemScanReport) -> String {
         ));
     }
 
+    out.push_str("\n## Bloat Software Finder\n\n");
+    out.push_str(&format!(
+        "- **Scanned Apps:** {} total ({} detected bloat, {} heavy background)\n",
+        report.debloat.bloat_finder.total_installed,
+        report.debloat.bloat_finder.bloat_count,
+        report.debloat.bloat_finder.heavy_background_count
+    ));
+    out.push_str(&format!(
+        "- **Footprint:** {:.1} MB bloat disk · {:.1} MB active background RAM\n",
+        report.debloat.bloat_finder.reclaimable_bloat_mb,
+        report.debloat.bloat_finder.bloat_background_ram_mb
+    ));
+    for item in report
+        .debloat
+        .bloat_finder
+        .items
+        .iter()
+        .filter(|i| i.classification == crate::models::BloatClassification::Bloat)
+        .take(10)
+    {
+        out.push_str(&format!(
+            "- **{}** ({:?} · {}, score {}/100) — {}\n",
+            item.name,
+            item.source,
+            item.category,
+            item.bloat_score,
+            item.reasons.join("; ")
+        ));
+    }
+
     out.push_str("\n## Priority Recommendations\n\n");
     if report.recommendations.is_empty() {
         out.push_str("All hardware frequencies, drivers, and system checks are optimal!\n");

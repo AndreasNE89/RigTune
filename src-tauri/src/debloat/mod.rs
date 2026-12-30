@@ -1,10 +1,13 @@
 pub mod appx;
+pub mod bloat_finder;
 pub mod cache;
 pub mod startup;
 pub mod tweaks;
 
 use crate::hardware::cpu::query_power_scheme_and_throttle;
-use crate::models::{ActionResult, BackupSnapshot, CacheSummary, DebloatStateReport, RiskLevel};
+use crate::models::{
+    ActionResult, BackupSnapshot, BloatFinderReport, CacheSummary, DebloatStateReport, RiskLevel,
+};
 use crate::safety::{append_audit_log, save_backup_snapshot, validate_windows_guid};
 use crate::shell::{is_process_elevated, run_command_silent};
 use chrono::Utc;
@@ -18,25 +21,44 @@ pub fn empty_debloat_state() -> DebloatStateReport {
             total_reclaimable_mb: 0.0,
             locations: vec![],
         },
+        bloat_finder: BloatFinderReport {
+            scanned_at: String::new(),
+            total_installed: 0,
+            bloat_count: 0,
+            heavy_background_count: 0,
+            reclaimable_bloat_mb: 0.0,
+            bloat_background_ram_mb: 0.0,
+            items: vec![],
+        },
         applied_tweak_count: 0,
         total_tweak_count: 0,
         removable_bloat_count: 0,
     }
 }
 
-/// Scan all debloat subsystems (registry tweaks, installed Appx bloatware, startup items, temp caches).
+/// Scan all debloat subsystems (registry tweaks, installed Appx bloatware, Win32+Store bloat finder, startup items, temp caches).
 pub fn scan_debloat_state() -> DebloatStateReport {
     let appx_handle = std::thread::spawn(appx::scan_installed_bloatware);
     let cache_handle = std::thread::spawn(cache::scan_caches);
+    let footprint_handle = std::thread::spawn(bloat_finder::collect_live_footprint);
 
     let tweak_list = tweaks::scan_tweaks();
     let startup_items = startup::scan_startup_items();
+    let win32_apps = bloat_finder::scan_win32_uninstall_registry();
+    let store_apps = bloat_finder::scan_all_store_packages();
 
     let appx_packages = appx_handle.join().unwrap_or_default();
     let cache_summary = cache_handle.join().unwrap_or(CacheSummary {
         total_reclaimable_mb: 0.0,
         locations: vec![],
     });
+    let footprint = footprint_handle.join().unwrap_or_default();
+    let bloat_finder_report = bloat_finder::analyze_installed_software(
+        &win32_apps,
+        &store_apps,
+        &footprint,
+        &startup_items,
+    );
 
     let applied_tweak_count = tweak_list.iter().filter(|t| t.is_applied).count();
     let total_tweak_count = tweak_list.len();
@@ -50,6 +72,7 @@ pub fn scan_debloat_state() -> DebloatStateReport {
         appx_packages,
         startup_items,
         cache_summary,
+        bloat_finder: bloat_finder_report,
         applied_tweak_count,
         total_tweak_count,
         removable_bloat_count,

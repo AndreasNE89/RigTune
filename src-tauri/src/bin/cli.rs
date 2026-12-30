@@ -1,4 +1,5 @@
-use rigtune_lib::{hardware, safety};
+use rigtune_lib::models::BloatClassification;
+use rigtune_lib::{debloat, hardware, safety};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,7 +66,15 @@ fn main() {
                     );
                 }
                 println!("Drivers monitored: {} | Errors: {} | Outdated: {}", report.drivers.critical_drivers.len(), report.drivers.problem_count, report.drivers.outdated_count);
-                println!("Debloat tweaks applied: {}/{} | Removable Appx: {} | Cache: {:.1} MB", report.debloat.applied_tweak_count, report.debloat.total_tweak_count, report.debloat.removable_bloat_count, report.debloat.cache_summary.total_reclaimable_mb);
+                println!(
+                    "Debloat tweaks applied: {}/{} | Bloat Finder: {} bloat, {} heavy bg ({} total) | Cache: {:.1} MB",
+                    report.debloat.applied_tweak_count,
+                    report.debloat.total_tweak_count,
+                    report.debloat.bloat_finder.bloat_count,
+                    report.debloat.bloat_finder.heavy_background_count,
+                    report.debloat.bloat_finder.total_installed,
+                    report.debloat.cache_summary.total_reclaimable_mb
+                );
                 println!("Recommendations ({}):", report.recommendations.len());
                 for r in &report.recommendations {
                     println!("  - [{:?}] {} ({})", r.severity, r.title, r.subsystem);
@@ -76,8 +85,48 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        "bloat" => {
+            let bf = debloat::bloat_finder::scan_bloat_software(None);
+            println!(
+                "RigTune Bloat Software Finder: {} total installed | {} bloat | {} heavy background | {:.1} MB bloat disk | {:.1} MB active bg RAM",
+                bf.total_installed,
+                bf.bloat_count,
+                bf.heavy_background_count,
+                bf.reclaimable_bloat_mb,
+                bf.bloat_background_ram_mb
+            );
+            for item in bf.items.iter().filter(|i| {
+                matches!(
+                    i.classification,
+                    BloatClassification::Bloat | BloatClassification::HeavyBackground
+                )
+            }) {
+                let svc_str = if item.running_services.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | {} svc", item.running_services.len())
+                };
+                let ram_str = if item.running_ram_mb > 0.0 {
+                    format!(" | {:.0} MB RAM", item.running_ram_mb)
+                } else {
+                    String::new()
+                };
+                let size_str = if item.estimated_size_mb > 0.0 {
+                    format!(" | {:.0} MB disk", item.estimated_size_mb)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  [{:?} {:>3}] {} ({:?} · {}){size_str}{svc_str}{ram_str}",
+                    item.classification, item.bloat_score, item.name, item.source, item.category
+                );
+                if !item.reasons.is_empty() {
+                    println!("             Why: {}", item.reasons.join("; "));
+                }
+            }
+        }
         _ => {
-            eprintln!("Usage: rigtune-cli [summary|json|markdown]");
+            eprintln!("Usage: rigtune-cli [summary|bloat|json|markdown]");
             std::process::exit(2);
         }
     }

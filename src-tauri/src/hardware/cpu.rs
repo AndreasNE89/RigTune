@@ -262,8 +262,10 @@ fn query_power_scheme_native() -> Option<(String, String, Option<u32>, Option<u3
             ) == ERROR_SUCCESS
             {
                 let u16s: Vec<u16> = buf
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .take_while(|&w| w != 0)
                     .collect();
                 String::from_utf16_lossy(&u16s).trim().to_string()

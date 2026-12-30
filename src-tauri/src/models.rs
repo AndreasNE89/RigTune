@@ -351,6 +351,61 @@ pub struct CacheSummary {
     pub locations: Vec<CacheLocation>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoftwareSource {
+    Win32,
+    Store,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BloatClassification {
+    Bloat,
+    HeavyBackground,
+    Normal,
+    Protected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledSoftwareItem {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub source: SoftwareSource,
+    pub scope: String,
+    pub install_date: Option<String>,
+    pub estimated_size_mb: f64,
+    pub install_location: Option<String>,
+    pub uninstall_command: Option<String>,
+    pub has_quiet_uninstall: bool,
+    pub classification: BloatClassification,
+    pub category: String,
+    pub risk: RiskLevel,
+    pub protected: bool,
+    pub bloat_score: u8,
+    pub reasons: Vec<String>,
+    pub running_services: Vec<String>,
+    pub running_process_count: usize,
+    pub running_ram_mb: f64,
+    pub startup_entries: Vec<String>,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BloatFinderReport {
+    pub scanned_at: String,
+    pub total_installed: usize,
+    pub bloat_count: usize,
+    pub heavy_background_count: usize,
+    pub reclaimable_bloat_mb: f64,
+    pub bloat_background_ram_mb: f64,
+    pub items: Vec<InstalledSoftwareItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebloatStateReport {
@@ -358,6 +413,7 @@ pub struct DebloatStateReport {
     pub appx_packages: Vec<AppxPackageInfo>,
     pub startup_items: Vec<StartupItem>,
     pub cache_summary: CacheSummary,
+    pub bloat_finder: BloatFinderReport,
     pub applied_tweak_count: usize,
     pub total_tweak_count: usize,
     pub removable_bloat_count: usize,

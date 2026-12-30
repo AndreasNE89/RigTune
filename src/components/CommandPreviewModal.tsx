@@ -39,7 +39,7 @@ export const CommandPreviewModal: React.FC<CommandPreviewModalProps> = ({
           </button>
         </div>
 
-        <pre className="font-mono-num mt-4 max-h-64 overflow-auto rounded-xl border border-white/8 bg-[#090A0D] p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">
+        <pre className="font-mono-num mt-4 max-h-64 overflow-auto rounded-xl border border-white/8 bg-[#090A0D] p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-words">
           {command}
         </pre>
 

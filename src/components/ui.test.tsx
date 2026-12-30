@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionToast } from "@/components/ActionToast";
 import { DisplayConfirmModal } from "@/components/DisplayConfirmModal";
 import { createBrowserPreviewReport } from "@/lib/demoSnapshot";
+import { BloatFinderPage } from "@/pages/BloatFinderPage";
 import { DebloatPage } from "@/pages/DebloatPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import type { ActionResult } from "@/types/system";
@@ -199,5 +200,71 @@ describe("OverviewPage & DebloatPage", () => {
     });
     expect(container.textContent).toContain("brief shader-compilation stutter");
     expect(container.textContent).toContain("Admin required to scan");
+  });
+});
+
+describe("BloatFinderPage", () => {
+  it("filters by view, source, search and locks protected drivers", () => {
+    const report = createBrowserPreviewReport();
+    const onUninstall = vi.fn();
+
+    act(() => {
+      root.render(
+        <BloatFinderPage
+          report={report.debloat.bloatFinder}
+          dryRun={true}
+          isMutating={false}
+          scanning={false}
+          onRescanSoftware={vi.fn()}
+          onUninstallSoftware={onUninstall}
+          onRemoveStoreBatch={vi.fn()}
+          onInspectCommand={vi.fn()}
+          onOpenWindowsAppsSettings={vi.fn()}
+        />,
+      );
+    });
+
+    // Default "Bloat" view shows Armoury Crate and Clipchamp, hides Protected driver
+    expect(container.textContent).toContain("ASUS Armoury Crate");
+    expect(container.textContent).toContain("Microsoft Clipchamp");
+    expect(container.textContent).not.toContain("NVIDIA Graphics Driver");
+
+    // Filter source to Win32 only
+    const win32Btn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent === "Win32",
+    );
+    act(() => {
+      win32Btn?.click();
+    });
+    expect(container.textContent).toContain("ASUS Armoury Crate");
+    expect(container.textContent).not.toContain("Microsoft Clipchamp");
+
+    // Switch to All view and verify Protected core driver is locked
+    const allBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("All ("),
+    );
+    act(() => {
+      allBtn?.click();
+    });
+    expect(container.textContent).toContain("NVIDIA Graphics Driver 621.47");
+    expect(container.textContent).toContain("Protected");
+
+    // Search for Armoury and click Simulate uninstall
+    const searchInput = container.querySelector(
+      'input[placeholder="Search app, publisher, service..."]',
+    ) as HTMLInputElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput, "Armoury");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const simBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent === "Simulate",
+    );
+    act(() => {
+      simBtn?.click();
+    });
+    expect(onUninstall).toHaveBeenCalledTimes(1);
+    expect(onUninstall.mock.calls[0][0].name).toBe("ASUS Armoury Crate");
   });
 });

@@ -172,6 +172,57 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Err("UAC elevation is only supported on Windows.".to_string())
 }
 
+/// Launch an executable with Windows native UAC elevation prompt (`ShellExecuteW` + `runas`).
+/// Used when a vendor Win32 uninstaller has a `requireAdministrator` manifest (`os error 740`).
+#[cfg(windows)]
+pub fn launch_with_uac(exe: &str, args: &[String]) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = OsStr::new(exe).encode_wide().chain(Some(0)).collect();
+    let params_str = args
+        .iter()
+        .map(|a| {
+            if a.contains(' ') || a.contains('\t') {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let params: Vec<u16> = OsStr::new(&params_str).encode_wide().chain(Some(0)).collect();
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            if params_str.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(params.as_ptr())
+            },
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if (result.0 as isize) <= 32 {
+        return Err("UAC prompt was cancelled or blocked by Windows.".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn launch_with_uac(_exe: &str, _args: &[String]) -> Result<(), String> {
+    Err("UAC elevation is only supported on Windows.".to_string())
+}
+
 /// Helper to safely escape single-quoted strings in PowerShell commands.
 pub fn ps_single_quote(input: &str) -> String {
     format!("'{}'", input.replace('\'', "''"))

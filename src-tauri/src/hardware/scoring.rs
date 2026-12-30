@@ -63,7 +63,11 @@ pub fn compute_scores(
     } else {
         safe_applied as f64 / safe_tweaks.len() as f64
     };
-    let bloat_penalty = (debloat.removable_bloat_count.min(12) as f64) * 2.5;
+    let total_bloat = debloat
+        .bloat_finder
+        .bloat_count
+        .max(debloat.removable_bloat_count);
+    let bloat_penalty = (total_bloat.min(12) as f64) * 2.5;
     let debloat_score = ((55.0 + tweak_ratio * 45.0) - bloat_penalty).clamp(20.0, 100.0).round() as i32;
 
     // 4. System & Storage Health Score
@@ -313,24 +317,31 @@ pub fn build_recommendations(
         });
     }
 
-    // 10. Removable Appx bloatware
-    if debloat.removable_bloat_count > 0 {
+    // 10. Bloat Software Finder (Win32 + Store bloatware)
+    let total_bloat = debloat
+        .bloat_finder
+        .bloat_count
+        .max(debloat.removable_bloat_count);
+    if total_bloat > 0 {
         recs.push(Recommendation {
-            id: "rec-appx-bloat".into(),
-            subsystem: "Bloatware Apps".into(),
+            id: "rec-bloat-software".into(),
+            subsystem: "Bloat Finder".into(),
             severity: Severity::Info,
-            title: format!("Review {} removable pre-installed Windows app(s)", debloat.removable_bloat_count),
-            detail: "Safe-to-remove UWP apps detected (Windows Store, Defender, WebView2, and core apps remain protected).".into(),
-            impact_label: "Less Background Noise".into(),
+            title: format!("Review {total_bloat} detected bloat software item(s)"),
+            detail: format!(
+                "{} bloat and {} heavy background app(s) found across Win32 & Microsoft Store (drivers, runtimes, and core Windows apps stay protected).",
+                debloat.bloat_finder.bloat_count, debloat.bloat_finder.heavy_background_count
+            ),
+            impact_label: "Less Background Overhead".into(),
             action_type: "navigate".into(),
-            action_target: "debloat".into(),
-            action_label: "Review Bloatware".into(),
+            action_target: "bloat-finder".into(),
+            action_label: "Open Bloat Finder".into(),
             requires_admin: false,
-            preview_command: "Open Debloat -> Installed Apps to select packages".into(),
+            preview_command: "Open Bloat Finder to inspect scores, running services, and safe uninstallers".into(),
         });
     }
 
-    // 11. Reclaimable temp/shader caches (> 500 MB)
+    // 11. Reclaimable temp caches (> 500 MB)
     if debloat.cache_summary.total_reclaimable_mb >= 500.0 {
         recs.push(Recommendation {
             id: "rec-clean-cache".into(),
@@ -340,13 +351,13 @@ pub fn build_recommendations(
                 "Reclaim {:.0} MB of temporary & cache files",
                 debloat.cache_summary.total_reclaimable_mb
             ),
-            detail: "Safe cleanup of temporary folders and stale Windows/DirectX caches.".into(),
+            detail: "Safe cleanup of temporary folders and stale local crash dumps.".into(),
             impact_label: format!("{:.1} GB Free Space", debloat.cache_summary.total_reclaimable_mb / 1024.0),
             action_type: "clean_cache".into(),
             action_target: "safe".into(),
             action_label: "Clean Temp Caches".into(),
             requires_admin: false,
-            preview_command: "Remove stale files in %TEMP% and DirectX Shader Cache".into(),
+            preview_command: "Remove stale files in %TEMP% and local crash dumps".into(),
         });
     }
 
@@ -439,6 +450,15 @@ mod tests {
             cache_summary: CacheSummary {
                 total_reclaimable_mb: 50.0,
                 locations: vec![],
+            },
+            bloat_finder: crate::models::BloatFinderReport {
+                scanned_at: String::new(),
+                total_installed: 0,
+                bloat_count: 0,
+                heavy_background_count: 0,
+                reclaimable_bloat_mb: 0.0,
+                bloat_background_ram_mb: 0.0,
+                items: vec![],
             },
             applied_tweak_count: 0,
             total_tweak_count: 0,

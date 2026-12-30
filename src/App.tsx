@@ -5,6 +5,7 @@ import {
   FlaskConical,
   LayoutDashboard,
   RefreshCw,
+  ScanSearch,
   Shield,
   SlidersHorizontal,
   Wrench,
@@ -31,11 +32,14 @@ import {
   removeAppxPackages,
   requestElevation,
   rollbackBackup,
+  scanBloatSoftware,
   scanSystem,
   setDisplayRefresh,
   setPowerPlan,
   toggleStartupItem,
+  uninstallSoftware,
 } from "@/lib/api";
+import { BloatFinderPage } from "@/pages/BloatFinderPage";
 import { DebloatPage } from "@/pages/DebloatPage";
 import { DriversPage } from "@/pages/DriversPage";
 import { HardwarePage } from "@/pages/HardwarePage";
@@ -84,6 +88,7 @@ export function App() {
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
   const [driverUpdates, setDriverUpdates] = useState<DriverUpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [scanningSoftware, setScanningSoftware] = useState(false);
   const [livePolling, setLivePolling] = useState(false);
   const [liveData, setLiveData] = useState<LiveTelemetrySnapshot | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -282,6 +287,28 @@ export function App() {
     }
   };
 
+  const handleRescanBloatSoftware = async () => {
+    setScanningSoftware(true);
+    try {
+      const bf = await scanBloatSoftware();
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              debloat: {
+                ...prev.debloat,
+                bloatFinder: bf,
+              },
+            }
+          : prev,
+      );
+    } catch (err) {
+      showErrorToast(err);
+    } finally {
+      setScanningSoftware(false);
+    }
+  };
+
   const handleSafeOpenUrl = (url: string) => {
     void openExternalUrl(url).catch(showErrorToast);
   };
@@ -350,6 +377,7 @@ export function App() {
     : 0;
 
   const driverAlerts = report ? report.drivers.problemCount + report.drivers.outdatedCount : 0;
+  const bloatAlerts = report ? report.debloat.bloatFinder.bloatCount : 0;
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; dot?: boolean }> = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard className="h-4 w-4" /> },
@@ -364,6 +392,12 @@ export function App() {
       label: "Drivers",
       icon: <Wrench className="h-4 w-4" />,
       dot: driverAlerts > 0,
+    },
+    {
+      id: "bloat-finder",
+      label: "Bloat Finder",
+      icon: <ScanSearch className="h-4 w-4" />,
+      dot: bloatAlerts > 0,
     },
     { id: "debloat", label: "Debloat", icon: <SlidersHorizontal className="h-4 w-4" /> },
     { id: "safety", label: "Safety", icon: <Shield className="h-4 w-4" /> },
@@ -531,6 +565,29 @@ export function App() {
                     checkingUpdates={checkingUpdates}
                     onCheckDriverUpdates={() => void handleCheckDriverUpdates()}
                     onOpenUrl={handleSafeOpenUrl}
+                  />
+                )}
+                {activeTab === "bloat-finder" && (
+                  <BloatFinderPage
+                    report={report.debloat.bloatFinder}
+                    dryRun={dryRun}
+                    isMutating={isMutating}
+                    scanning={scanningSoftware}
+                    onRescanSoftware={() => void handleRescanBloatSoftware()}
+                    onUninstallSoftware={(item) =>
+                      void handleAction(
+                        `uninstall-${item.id}`,
+                        () => uninstallSoftware(item.id, dryRun),
+                        item.source === "store",
+                      )
+                    }
+                    onRemoveStoreBatch={(fullNames) =>
+                      void handleAction("remove-appx-batch", () =>
+                        removeAppxPackages(fullNames, dryRun),
+                      )
+                    }
+                    onInspectCommand={(title, command) => setPreviewModal({ title, command })}
+                    onOpenWindowsAppsSettings={() => handleSafeOpenUrl("ms-settings:appsfeatures")}
                   />
                 )}
                 {activeTab === "debloat" && (
